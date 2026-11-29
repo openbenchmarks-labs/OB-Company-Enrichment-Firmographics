@@ -55,7 +55,9 @@ EXA_V2_OUTPUT_SCHEMA: dict[str, Any] = {
         "headcount_max": {"type": ["integer", "null"], "description": "Upper bound of a supported employee-count range."},
     },
 }
-SCORING_FIELDS = tuple(key for key in OUTPUT_SCHEMA["properties"] if key != "sources")
+# The fields the grader reads (judge/grader.py grade_row): a record that holds only the name or the domain we sent has
+# answered nothing.
+SCORING_FIELDS = tuple(key for key in OUTPUT_SCHEMA["properties"] if key not in ("sources", "legal_name", "primary_domain"))
 
 
 def instruction(input_name: str | None, input_domain: str) -> str:
@@ -142,9 +144,10 @@ def parse_exa_v2_response(body: dict[str, Any], *, input_domain: str) -> dict[st
         set_if_missing("hq_city", headquarters.get("city"))
         set_if_missing("hq_country", headquarters.get("country"))
     workforce = properties.get("workforce")
-    if isinstance(workforce, dict) and isinstance(workforce.get("total"), int):
-        set_if_missing("headcount_min", workforce["total"])
-        set_if_missing("headcount_max", workforce["total"])
+    # Only an empty band takes the entity's count: a lower bound with no upper bound is an open band ("10,001 or more").
+    if (isinstance(workforce, dict) and isinstance(workforce.get("total"), int)
+            and value.get("headcount_min") is None and value.get("headcount_max") is None):
+        value["headcount_min"] = value["headcount_max"] = workforce["total"]
 
     target = input_domain.lower().removeprefix("www.")
     # Only a LinkedIn result tied to the entity Exa retrieved from the company's own website counts. Search results
