@@ -1,7 +1,8 @@
 """Seltz, in two forms.
 
 Answer (seltz-companies): one Answer request with a JSON-schema answer, scoped by the setup's `scope`.
-Search (seltz-search-web): one Search request at the setup's `scope`. Its results mix web pages with company profiles
+Search (seltz-search-web, seltz-search-companies, seltz-search-companies-short): one Search request at the setup's
+`scope`; the -short setup sends "<name> <domain>" instead of the shared query (`query: name_domain`). Its results mix web pages with company profiles
 (`properties.company`, from the company's LinkedIn page). When a profile names the input's website, its fields are the
 answer as Seltz gives them; a field the profile lacks stays empty. When none does, a model reads the results, as for
 Nimble's search setups.
@@ -138,7 +139,13 @@ def search_hits(documents: list[Any], max_results: int) -> list[dict[str, str]]:
 
 class SeltzSearch(Adapter):
     def request_body(self, company: Company) -> dict[str, Any]:
-        return {"query": search_query(company), "scope": self.settings["scope"], "max_results": int(self.settings.get("max_results", 10))}
+        return {"query": self.query(company), "scope": self.settings["scope"], "max_results": int(self.settings.get("max_results", 10))}
+
+    def query(self, company: Company) -> str:
+        """The shared search query, or with `query: name_domain` the short "<name> <domain>" form Seltz asked for."""
+        if self.settings.get("query") == "name_domain":
+            return f"{company.name} {company.domain}" if company.name else company.domain
+        return search_query(company)
 
     def lookup(self, company: Company) -> Answer:
         request_body = self.request_body(company)
