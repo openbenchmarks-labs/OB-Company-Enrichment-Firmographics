@@ -285,11 +285,18 @@ def _linkedin_slug(raw: str | None) -> str:
     s = str(raw).strip()
     if "://" not in s:
         s = "https://" + s
-    path = unquote(urlsplit(s).path).strip("/").rstrip(".").lower()
+    try:
+        url = urlsplit(s)
+        host = url.hostname or ""
+    except ValueError:
+        return ""
+    if url.scheme not in ("http", "https") or not (host == "linkedin.com" or host.endswith(".linkedin.com")):
+        return ""
+    path = unquote(url.path).strip("/").rstrip(".").lower()
     parts = path.split("/")
     if len(parts) >= 2 and parts[0] in ("company", "school", "showcase"):
         return parts[1]
-    return parts[-1] if parts else ""
+    return ""
 
 
 def grade_linkedin_url(truth: str | None, pred: str | None, alternates: list[str] | None = None) -> str:
