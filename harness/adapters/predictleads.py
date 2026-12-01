@@ -20,8 +20,8 @@ def _location(attributes: dict[str, Any]) -> tuple[str | None, str | None]:
     chosen = next((v for v in locations if v.get("category") == "headquarters"), None) or first_dict(locations)
     if chosen:
         return chosen.get("country"), chosen.get("city")
-    linkedin = first_dict(attributes.get("linkedin_location_data"))
-    return linkedin.get("country"), linkedin.get("city")
+    social = first_dict(attributes.get("social_location_data"))
+    return social.get("country"), social.get("city")
 
 
 def parse(body: dict[str, Any], record: dict[str, Any]) -> CompanyRecord:
@@ -38,10 +38,10 @@ def parse(body: dict[str, Any], record: dict[str, Any]) -> CompanyRecord:
         domains=[v for v in [attributes.get("domain"), target_attributes.get("domain")] if v],
         hq_country=country,
         hq_city=city,
-        founded_year=attributes.get("linkedin_founded"),
-        industry=attributes.get("linkedin_industry"),
-        industries=[attributes["linkedin_industry"]] if attributes.get("linkedin_industry") else [],
-        linkedin_url=attributes.get("linkedin_url"),
+        founded_year=attributes.get("social_founded"),
+        industry=attributes.get("social_industry"),
+        industries=[attributes["social_industry"]] if attributes.get("social_industry") else [],
+        linkedin_url=attributes.get("social_url"),
         headcount_min=attributes.get("employees_min"),
         headcount_max=attributes.get("employees_max"),
     )
