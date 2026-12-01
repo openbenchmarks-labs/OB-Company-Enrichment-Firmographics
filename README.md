@@ -20,9 +20,9 @@ Every tool receives the same company domains and is evaluated on five structured
 
 ## Tools evaluated
 
-10 tools configured in [`tools/`](tools/README.md):
+11 tools configured in [`tools/`](tools/README.md):
 
-`apollo`, `company-enrich`, `coresignal`, `exa`, `nimble`, `parallel`, `people-data-labs`, `predictleads`, `seltz`, `zoominfo`
+`apollo`, `company-enrich`, `coresignal`, `exa`, `nimble`, `parallel`, `people-data-labs`, `predictleads`, `seltz`, `specstream`, `zoominfo`
 
 ## Dataset
 
