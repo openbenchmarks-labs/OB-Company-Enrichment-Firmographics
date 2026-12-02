@@ -142,6 +142,7 @@ class SeltzSearch(Adapter):
         return {"query": search_query(company), "scope": self.settings["scope"], "max_results": int(self.settings.get("max_results", 10))}
 
     def lookup(self, company: Company) -> Answer:
+        connect_before = http_client.connect_ms()
         started = time.perf_counter()
         request_body = self.request_body(company)
         headers = {"x-api-key": self.key("SELTZ_API_KEY"), "Content-Type": "application/json"}
@@ -168,7 +169,8 @@ class SeltzSearch(Adapter):
             status, error = "error", f"{type(exc).__name__}: {exc}"
         fields = {**company_record(value).fields(), "sources": value["sources"]} if status == "ok" and value else {}
         return self.answer(
-            company, status, fields, latency_ms=round((time.perf_counter() - started) * 1000),
+            company, status, fields,
+            latency_ms=round((time.perf_counter() - started) * 1000 - (http_client.connect_ms() - connect_before)),
             cost_units=1, cost_unit=SEARCH_COST_UNIT, error=error, raw=raw,
         )
 

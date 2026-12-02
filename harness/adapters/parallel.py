@@ -70,13 +70,14 @@ class ParallelTask(Adapter):
 
     def lookup(self, company: Company) -> Answer:
         headers = {"x-api-key": self.key("PARALLEL_API_KEY"), "Content-Type": "application/json"}
+        connect_before = http_client.connect_ms()
         started = time.monotonic()
         created = http_client.request_json("POST", URL, headers=headers, json=self.request_body(company), timeout=60).body
         if not isinstance(created, dict) or not created.get("run_id"):
             raise ValueError("Parallel Task returned no run_id")
         run_id = created["run_id"]
         result = self._wait_for_result(run_id, headers, started)
-        latency_ms = round((time.monotonic() - started) * 1000)
+        latency_ms = round((time.monotonic() - started) * 1000 - (http_client.connect_ms() - connect_before))
         value = parse_task_output(result.get("output"))
         processor = self.settings.get("processor", "core")
         cost_unit = f"parallel_task_{processor}_run"

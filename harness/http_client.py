@@ -9,6 +9,9 @@ from typing import Any
 from urllib.parse import urlsplit
 
 import requests
+from requests.adapters import HTTPAdapter
+from urllib3.connection import HTTPConnection, HTTPSConnection
+from urllib3.connectionpool import HTTPConnectionPool, HTTPSConnectionPool
 
 RETRY_STATUSES = {429, 500, 502, 503, 504}
 # A field name that ends in a credential word, such as `apiKey`, `accessToken`, `X-Api-Token` or `Authorization`.
@@ -18,21 +21,52 @@ REDACTED = "***REDACTED***"
 
 _SESSIONS: dict[str, requests.Session] = {}
 _SESSIONS_LOCK = threading.Lock()
+_CONNECT = threading.local()
+
+
+def connect_ms() -> float:
+    """Milliseconds this thread has spent opening connections (DNS, TCP and TLS) so far. A timer subtracts the
+    change over the call it times, so no latency includes our connection setup, whichever call opens one."""
+    return getattr(_CONNECT, "ms", 0.0)
+
+
+def _timed(connection_cls: type) -> type:
+    class TimedConnection(connection_cls):
+        def connect(self) -> None:
+            started = time.perf_counter()
+            try:
+                super().connect()
+            finally:
+                _CONNECT.ms = connect_ms() + (time.perf_counter() - started) * 1000
+
+    return TimedConnection
+
+
+class _HTTPPool(HTTPConnectionPool):
+    ConnectionCls = _timed(HTTPConnection)
+
+
+class _HTTPSPool(HTTPSConnectionPool):
+    ConnectionCls = _timed(HTTPSConnection)
+
+
+class _TimedAdapter(HTTPAdapter):
+    def init_poolmanager(self, *args: Any, **kwargs: Any) -> None:
+        super().init_poolmanager(*args, **kwargs)
+        self.poolmanager.pool_classes_by_scheme = {"http": _HTTPPool, "https": _HTTPSPool}
 
 
 def session_for(url: str) -> requests.Session:
-    """The kept-open session for the URL's host. Its first use opens the connection with an untimed HEAD request,
-    so a timed call pays no DNS, TCP or TLS setup."""
+    """The kept-open session for the URL's host, so calls reuse its connections."""
     parts = urlsplit(url)
     origin = f"{parts.scheme}://{parts.netloc}"
     with _SESSIONS_LOCK:
         session = _SESSIONS.get(origin)
         if session is None:
             session = requests.Session()
-            try:
-                session.head(origin, timeout=10, allow_redirects=False)
-            except requests.RequestException:
-                pass
+            adapter = _TimedAdapter()
+            session.mount("http://", adapter)
+            session.mount("https://", adapter)
             _SESSIONS[origin] = session
     return session
 
@@ -77,15 +111,16 @@ def request(
     """Send one request. Retries connection errors, 429 and 5xx with backoff, and honours Retry-After."""
     session = session_for(url)
     for attempt in range(1, attempts + 1):
+        connect_before = connect_ms()
         started = time.perf_counter()
         try:
             response = session.request(method, url, headers=headers, params=params, json=json, timeout=timeout)
-        except (requests.ConnectionError, requests.Timeout):
+        except (requests.ConnectionError, requests.Timeout, requests.exceptions.ChunkedEncodingError):
             if attempt == attempts:
                 raise
             time.sleep(2 ** attempt)
             continue
-        latency_ms = round((time.perf_counter() - started) * 1000)
+        latency_ms = round((time.perf_counter() - started) * 1000 - (connect_ms() - connect_before))
         try:
             body: Any = response.json()
         except ValueError:
