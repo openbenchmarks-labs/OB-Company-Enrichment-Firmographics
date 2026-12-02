@@ -3,8 +3,10 @@ from __future__ import annotations
 
 import dataclasses
 import re
+import threading
 import time
 from typing import Any
+from urllib.parse import urlsplit
 
 import requests
 
@@ -13,6 +15,26 @@ RETRY_STATUSES = {429, 500, 502, 503, 504}
 # Matching only the end of the name keeps counts like `input_tokens`.
 SECRET_KEY = re.compile(r"(api[_-]?key|apikey|access[_-]?key|secret[_-]?key|token|secret|authorization|password)$", re.I)
 REDACTED = "***REDACTED***"
+
+_SESSIONS: dict[str, requests.Session] = {}
+_SESSIONS_LOCK = threading.Lock()
+
+
+def session_for(url: str) -> requests.Session:
+    """The kept-open session for the URL's host. Its first use opens the connection with an untimed HEAD request,
+    so a timed call pays no DNS, TCP or TLS setup."""
+    parts = urlsplit(url)
+    origin = f"{parts.scheme}://{parts.netloc}"
+    with _SESSIONS_LOCK:
+        session = _SESSIONS.get(origin)
+        if session is None:
+            session = requests.Session()
+            try:
+                session.head(origin, timeout=10, allow_redirects=False)
+            except requests.RequestException:
+                pass
+            _SESSIONS[origin] = session
+    return session
 
 
 class HTTPError(RuntimeError):
@@ -53,10 +75,11 @@ def request(
     attempts: int = 3,
 ) -> Response:
     """Send one request. Retries connection errors, 429 and 5xx with backoff, and honours Retry-After."""
+    session = session_for(url)
     for attempt in range(1, attempts + 1):
         started = time.perf_counter()
         try:
-            response = requests.request(method, url, headers=headers, params=params, json=json, timeout=timeout)
+            response = session.request(method, url, headers=headers, params=params, json=json, timeout=timeout)
         except (requests.ConnectionError, requests.Timeout):
             if attempt == attempts:
                 raise

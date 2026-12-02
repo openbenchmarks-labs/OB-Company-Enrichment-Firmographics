@@ -11,7 +11,7 @@ Runs the benchmark and calls each tool. No grading logic lives here.
 - `company.py` — The company record every adapter returns, and how it turns into the graded fields.
 - `web_research.py` — The question, output schema and response parsing that Exa, Parallel, Seltz and Nimble share, and the model step that reads search results for Nimble's and Seltz's search setups.
 - `vendor_values.py` — Helpers for reading values out of responses whose field names vary.
-- `http_client.py` — Sends HTTP requests with retries and timing, and removes API keys before anything is saved.
+- `http_client.py` — Sends HTTP requests with retries and timing, and removes API keys before anything is saved. Each vendor host gets one kept-open connection, opened by an untimed request before its first timed call.
 - `llm.py` — Structured answers from an OpenAI model, on Azure OpenAI or OpenAI: the Nimble search setups' extraction and the model judge.
 - `config.yaml` — Fields being measured (`hq`, `industry`, `employee_band`, `founded_year`, `linkedin_url`) and board groups.
 
