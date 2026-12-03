@@ -28,7 +28,7 @@ runs/<run>/
 └── graded.json             the verdicts, written by `grade`
 ```
 
-`python -m harness.run run --tasks <file>` prints the plan and stops. Add `--execute` to call the tools, which costs money. Pass the same `--out` folder again to resume a run.
+`python -m harness.run run --tasks <file>` prints the plan and stops. Add `--execute` to call the tools, which costs money. Pass the same `--out` folder again to resume a run. Each answer records `harness`: the commit it ran on, whether the checkout had uncommitted changes (`dirty`), and the setup's concurrency (`workers`). Compare latency only between answers of the same commit.
 
 An answer's `latency_ms` is the vendor's time, without our connection setup or a retry's backoff. For the Nimble and Seltz search setups it is the search request only; the extraction model's time is ours and is saved as `extraction.latency_ms` in the raw file. For the runs we start and then check on, the wait between our checks is not counted:
 
@@ -42,7 +42,7 @@ A run that did not finish, or gave no times, is timed by our own clock. ZoomInfo
 `python -m harness.run grade --tasks <file> --run runs/<run>` grades every `<setup>.jsonl` in the folder (or `--setups`) and writes `graded.json`:
 
 - `cases`: one per company, with its `case_slug` (the dataset's `case_id`, else the domain), name, domain, slice and ground truth (`reference`).
-- `runs`: one per setup and company, with the answer (`normalized`), status, latency, cost, the request settings and the raw response, and `metrics`:
+- `runs`: one per setup and company, with the answer (`normalized`), status, latency, cost, the answer's `harness`, the request settings and the raw response, and `metrics`:
   - `resolved`: 1 when the setup found the company.
   - `coverage_<field>` and `attribute_coverage_pct`: which of the five fields came back, and their share.
   - `reference_correct_<field>`: 1 or 0 for each field the ground truth has, with `judge_method` (`code` or `model`) and the model judge's `rationale`.
