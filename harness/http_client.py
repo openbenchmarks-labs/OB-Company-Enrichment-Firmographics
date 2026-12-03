@@ -115,8 +115,10 @@ def request(
         started = time.perf_counter()
         try:
             response = session.request(method, url, headers=headers, params=params, json=json, timeout=timeout)
-        except (requests.ConnectionError, requests.Timeout, requests.exceptions.ChunkedEncodingError):
-            if attempt == attempts:
+        except (requests.ConnectionError, requests.Timeout, requests.exceptions.ChunkedEncodingError) as error:
+            # A connection that drops while the answer arrives means the vendor did the work; sending a POST again
+            # would pay for it twice.
+            if attempt == attempts or (method != "GET" and isinstance(error, requests.exceptions.ChunkedEncodingError)):
                 raise
             time.sleep(2 ** attempt)
             continue
