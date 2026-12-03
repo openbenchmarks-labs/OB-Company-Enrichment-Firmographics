@@ -5,6 +5,7 @@ import dataclasses
 import re
 import threading
 import time
+from datetime import datetime
 from typing import Any
 from urllib.parse import urlsplit
 
@@ -28,6 +29,15 @@ def connect_ms() -> float:
     """Milliseconds this thread has spent opening connections (DNS, TCP and TLS) so far. A timer subtracts the
     change over the call it times, so no latency includes our connection setup, whichever call opens one."""
     return getattr(_CONNECT, "ms", 0.0)
+
+
+def between_ms(start: Any, end: Any) -> float | None:
+    """Milliseconds between two of a vendor's ISO 8601 timestamps; None when either is missing or unreadable."""
+    try:
+        return (datetime.fromisoformat(str(end).replace("Z", "+00:00"))
+                - datetime.fromisoformat(str(start).replace("Z", "+00:00"))).total_seconds() * 1000
+    except (ValueError, TypeError):
+        return None
 
 
 def _timed(connection_cls: type) -> type:

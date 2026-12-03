@@ -9,7 +9,6 @@ from __future__ import annotations
 import random
 import threading
 import time
-from datetime import datetime
 from email.utils import parsedate_to_datetime
 from typing import Any
 from urllib.parse import quote
@@ -110,7 +109,8 @@ def _retry_seconds(retry_after: str | None) -> float:
             return 0
 
 
-def request_with_backoff(method: str, url: str, *, deadline: float, retries: list[dict[str, Any]], **kwargs: Any) -> Any:
+def request_with_backoff(method: str, url: str, *, deadline: float, retries: list[dict[str, Any]],
+                         **kwargs: Any) -> http_client.Response:
     """Retry a rejected create only on 429; retry polls also on 403, 408, 5xx and transport failures.
 
     A 429 pauses every worker of the account, not just the one that got it.
@@ -128,7 +128,7 @@ def request_with_backoff(method: str, url: str, *, deadline: float, retries: lis
             time.sleep(wait)
         try:
             timeout = max(1, min(kwargs.pop("timeout", 60), int(remaining)))
-            return http_client.request_json(method, url, attempts=1, timeout=timeout, **kwargs).body
+            return http_client.request_json(method, url, attempts=1, timeout=timeout, **kwargs)
         except (http_client.HTTPError, requests.Timeout, requests.ConnectionError) as exc:
             status = getattr(exc, "status", None)
             retryable = status == 429 or (method == "GET" and (
@@ -161,15 +161,6 @@ def parse_agent_result(payload: Any) -> dict[str, Any]:
     return {**value, "sources": list(dict.fromkeys([*value["sources"], *citations]))}
 
 
-def _run_ms(state: dict[str, Any]) -> float | None:
-    """Nimble's own run time, created_at to completed_at, in ms; None when either time is missing."""
-    try:
-        created, completed = (datetime.fromisoformat(str(state[k]).replace("Z", "+00:00")) for k in ("created_at", "completed_at"))
-    except (KeyError, ValueError):
-        return None
-    return (completed - created).total_seconds() * 1000
-
-
 class NimbleAgents(Adapter):
     def request_body(self, company: Company) -> dict[str, Any]:
         return {
@@ -187,13 +178,12 @@ class NimbleAgents(Adapter):
         headers = {"Authorization": f"Bearer {self.key('NIMBLE_API_KEY')}", "Content-Type": "application/json"}
         body = self.request_body(company)
         raw: dict[str, Any] = {"request": body, "polls": [], "retries": []}
-        value, status, error, accepted, create_ms, run_ms = None, "error", None, False, None, None
+        value, status, error, accepted, vendor_ms = None, "error", None, False, None
         try:
             deadline = started + RUN_TIMEOUT_S
-            state = request_with_backoff("POST", RUNS_URL, headers=headers, json=body, timeout=60,
-                                         deadline=deadline, retries=raw["retries"])
-            create_ms = (time.monotonic() - started) * 1000 - (http_client.connect_ms() - connect_before)
-            raw["create_response"] = state
+            create = request_with_backoff("POST", RUNS_URL, headers=headers, json=body, timeout=60,
+                                          deadline=deadline, retries=raw["retries"])
+            state = raw["create_response"] = create.body
             accepted = True
             raw.update(agent_id=state["web_search_agent_id"], run_id=state["id"])
             url = AGENT_URL.format(agent_id=quote(state["web_search_agent_id"], safe=""), run_id=quote(state["id"], safe=""))
@@ -202,23 +192,27 @@ class NimbleAgents(Adapter):
                 if remaining <= 0:
                     raise TimeoutError("Nimble agent polling timed out; the remote run may still be active; see run_id")
                 time.sleep(min(POLL_INTERVAL_S, remaining))
-                state = request_with_backoff("GET", url, headers=headers, timeout=60, deadline=deadline, retries=raw["retries"])
+                state = request_with_backoff("GET", url, headers=headers, timeout=60, deadline=deadline,
+                                             retries=raw["retries"]).body
                 raw["polls"].append(state)
             if state["status"] != "completed":
                 raise RuntimeError(f"Nimble agent run {state['status']}: {state.get('error') or state.get('error_message') or ''}")
-            run_ms = _run_ms(state)
             result = request_with_backoff("GET", url + "/result", headers=headers, timeout=60,
                                           deadline=time.monotonic() + 600, retries=raw["retries"])
-            raw["response"] = result
-            value = parse_agent_result(result)
+            run_ms = http_client.between_ms(state.get("created_at"), state.get("completed_at"))
+            if run_ms is not None:
+                vendor_ms = create.latency_ms + run_ms + result.latency_ms
+            raw["response"] = result.body
+            value = parse_agent_result(result.body)
             raw["sources"] = value["sources"]
             status = "ok" if has_scored_value(value) else "not_found"
         except Exception as exc:
             error = f"{type(exc).__name__}: {exc}"
         fields = {**company_record(value).fields(), "sources": value["sources"]} if status == "ok" and value else {}
-        # A finished run is timed as our create request plus Nimble's own run time (created_at to completed_at), so the
-        # wait between our status checks is not counted. A run that did not finish keeps our own clock.
-        latency_ms = (create_ms + run_ms if run_ms is not None else
+        # A finished run is timed as our create request, Nimble's own run time (created_at to completed_at) and the
+        # result request, so neither the wait between our status checks nor a retry's backoff is counted. A run that
+        # did not finish keeps our own clock.
+        latency_ms = (vendor_ms if vendor_ms is not None else
                       (time.monotonic() - started) * 1000 - (http_client.connect_ms() - connect_before))
         return self.answer(
             company, status, fields, latency_ms=round(latency_ms),

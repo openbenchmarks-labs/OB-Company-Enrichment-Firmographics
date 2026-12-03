@@ -30,7 +30,12 @@ runs/<run>/
 
 `python -m harness.run run --tasks <file>` prints the plan and stops. Add `--execute` to call the tools, which costs money. Pass the same `--out` folder again to resume a run.
 
-An answer's `latency_ms` is the vendor's time, without our connection setup. For the Nimble and Seltz search setups it is the search request only; the extraction model's time is ours and is saved as `extraction.latency_ms` in the raw file. For Nimble agents it is our create request plus Nimble's own run time (`created_at` to `completed_at`), so the wait between our status checks is not counted.
+An answer's `latency_ms` is the vendor's time, without our connection setup or a retry's backoff. For the Nimble and Seltz search setups it is the search request only; the extraction model's time is ours and is saved as `extraction.latency_ms` in the raw file. For the runs we start and then check on, the wait between our checks is not counted:
+
+- Nimble agents: our create request, Nimble's own run time (`created_at` to `completed_at`) and the result request.
+- Parallel: our create request and Parallel's own run time (`created_at` to `modified_at` of the finished run). The result arrives in a call that waits for the run to finish; its download after the finish is not counted.
+
+A run that did not finish, or gave no times, is timed by our own clock. ZoomInfo runs through the `gtm` CLI, so its time includes starting the CLI, and one call covers a batch of companies.
 
 ## What `grade` writes
 

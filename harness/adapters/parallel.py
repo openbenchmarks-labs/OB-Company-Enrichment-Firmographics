@@ -72,12 +72,18 @@ class ParallelTask(Adapter):
         headers = {"x-api-key": self.key("PARALLEL_API_KEY"), "Content-Type": "application/json"}
         connect_before = http_client.connect_ms()
         started = time.monotonic()
-        created = http_client.request_json("POST", URL, headers=headers, json=self.request_body(company), timeout=60).body
+        create = http_client.request_json("POST", URL, headers=headers, json=self.request_body(company), timeout=60)
+        created = create.body
         if not isinstance(created, dict) or not created.get("run_id"):
             raise ValueError("Parallel Task returned no run_id")
         run_id = created["run_id"]
         result = self._wait_for_result(run_id, headers, started)
-        latency_ms = round((time.monotonic() - started) * 1000 - (http_client.connect_ms() - connect_before))
+        # Our create request plus Parallel's own run time (created_at to modified_at of the finished run), so our
+        # re-check waits and retry backoff are not counted; our own clock when the run gives no times.
+        run = result.get("run") or {}
+        run_ms = http_client.between_ms(run.get("created_at"), run.get("modified_at"))
+        latency_ms = round(create.latency_ms + run_ms if run_ms is not None else
+                           (time.monotonic() - started) * 1000 - (http_client.connect_ms() - connect_before))
         value = parse_task_output(result.get("output"))
         processor = self.settings.get("processor", "core")
         cost_unit = f"parallel_task_{processor}_run"
