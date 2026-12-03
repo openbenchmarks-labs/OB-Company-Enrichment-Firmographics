@@ -13,7 +13,6 @@ Runs the benchmark and calls each tool. No grading logic lives here.
 - `vendor_values.py` — Helpers for reading values out of responses whose field names vary.
 - `http_client.py` — Sends HTTP requests with retries and timing, and removes API keys before anything is saved.
 - `llm.py` — Structured answers from an OpenAI model, on Azure OpenAI or OpenAI: the Nimble and Seltz search setups' extraction and the model judge.
-- `config.yaml` — Fields being measured (`hq`, `industry`, `employee_band`, `founded_year`, `linkedin_url`) and board groups.
 
 ## Tasks
 
