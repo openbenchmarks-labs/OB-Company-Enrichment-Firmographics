@@ -83,7 +83,7 @@ def _graded_run(setup: str, spec: dict[str, Any], case_slug: str, answer: dict[s
                     "detail": {"attribute_count": len(FIELDS)}})
     for f in scored:
         rationale = getattr(verdicts[f], "rationale", None)
-        model = CONFIG["judge"]["fields"][f].get("model") or {}
+        model = CONFIG["judge"]["fields"].get(f, {}).get("model") or {}
         detail = ({"judge_method": "model", "judge_model": model.get("name"), "judge_reasoning_effort": model.get("effort"),
                    "rationale": rationale} if rationale is not None else {"judge_method": "code", "rationale": None})
         metrics.append({"metric_name": f"reference_correct_{GRADED_NAMES[f]}", "metric_value": int(verdicts[f] == "correct"),

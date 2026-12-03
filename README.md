@@ -1,6 +1,6 @@
 # OB-Company-Enrichment (Firmographics)
 
-Open, independent benchmark of company enrichment APIs on 282 human-reviewed companies. Every tool receives the same company domain and returns five firmographic fields: headquarters, industry, employee band, founding year and LinkedIn URL. Each field is graded against verified ground truth. Tools measured: Apollo, People Data Labs, ZoomInfo, Coresignal, CompanyEnrich, PredictLeads, Nimble, Parallel, Exa and Seltz.
+Open, independent benchmark of company enrichment APIs on human-reviewed companies. Every tool receives the same company domain and returns five firmographic fields: headquarters, industry, employee band, founding year and LinkedIn URL. Each field is graded against verified ground truth. Tools in the code: Apollo, People Data Labs, ZoomInfo, Coresignal, CompanyEnrich, PredictLeads, Nimble, Parallel, Exa and Seltz.
 
 **Live leaderboard:** [openbenchmarks.com/company-enrichment](https://openbenchmarks.com/company-enrichment) · **Public dataset:** [`openbenchmarks/OB-Company-Enrichment-Firmographics`](https://huggingface.co/datasets/openbenchmarks/OB-Company-Enrichment-Firmographics)
 
@@ -11,8 +11,8 @@ Published and maintained by **[OpenBenchmarks Labs](https://openbenchmarks.com)*
 Every tool receives the same company domains and is evaluated on five structured fields:
 
 - `hq`: Headquarters city and country (normalized via `judge/places.json` and US metro-area mappings in `judge/metros.json`; city names come from [GeoNames](https://www.geonames.org) under CC BY 4.0, metros from US Census Bureau data). A city those tables cannot place, such as a district outside the US, goes to the model judge in `judge/config.yaml`.
-- `industry`: Right when an answered industry is the key's own words. Otherwise a model judge (`gpt-5.6-terra`, question in `judge/config.yaml`) accepts the same industry, a synonym, a broader or narrower one, or an adjacent label for the same main business. Needs Azure OpenAI or OpenAI credentials (see `.env.example`).
-- `employee_band`: Headcount range: the same band, an exact count inside it, or an open band such as `10001+` holding any larger count.
+- `industry`: Right when any industry in the answer is the key's own words. Otherwise a model judge (`gpt-5.6-terra`, question in `judge/config.yaml`) accepts the same industry, a synonym, a broader or narrower one, or an adjacent label for the same main business. Needs Azure OpenAI or OpenAI credentials (see `.env.example`).
+- `employee_band`: Headcount range: the same band, an exact count inside it, or an open band such as `10001+` holding any larger count. The key also keeps LinkedIn's member count for the company (people who list it as their employer), and an answer whose range holds that count, or an exact count within 5% of it, is right too.
 - `founded_year`: Founding year.
 - `linkedin_url`: The company's LinkedIn page, matched by its page name (the part after `/company/`).
 
@@ -28,7 +28,7 @@ Every tool receives the same company domains and is evaluated on five structured
 
 - **Public split:** 10 companies published on Hugging Face at [`openbenchmarks/OB-Company-Enrichment-Firmographics`](https://huggingface.co/datasets/openbenchmarks/OB-Company-Enrichment-Firmographics).
 - **Public sample:** 4 example companies are committed in [`data/sample.jsonl`](data/sample.jsonl) for offline verification (`selftest`) and schema reference.
-- **Held-out split:** The full evaluation cohort used for the published leaderboard (spanning stable-large companies, long-tail companies, subsidiaries, and verified rebrands) is kept private so vendors cannot train on it.
+- **Private split:** The full evaluation cohort used for the published leaderboard (spanning stable-large companies, long-tail companies, subsidiaries, and verified rebrands) is kept private so vendors cannot train on it.
 
 See [`data/README.md`](data/README.md) for the file schema.
 
@@ -36,7 +36,7 @@ See [`data/README.md`](data/README.md) for the file schema.
 
 - [`data/`](data/README.md): Input schema documentation and 4-row public sample (`sample.jsonl`) for offline checks.
 - [`harness/`](harness/README.md): CLI runner (`selftest`, `run`, `grade`, `list-tools`) and one adapter per tool.
-- [`tools/`](tools/README.md): One `<tool>.yaml` config per enrichment provider (11 tools).
+- [`tools/`](tools/README.md): One `<tool>.yaml` config per enrichment provider.
 - [`judge/`](judge/README.md): Field grader (code rules, plus a model judge for industry and some headquarters), place/metro normalization tables, and confidence interval math.
 - [`benchmark.yaml`](benchmark.yaml): Benchmark contract, scope, and refresh cadence.
 - [`AGENTS.md`](AGENTS.md): Entry guide for coding agents.

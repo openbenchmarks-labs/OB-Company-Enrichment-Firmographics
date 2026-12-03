@@ -1,4 +1,4 @@
-"""Structured answers from an OpenAI model: the extraction step of the Nimble search setups and the model judge.
+"""Structured answers from an OpenAI model: the extraction step of the Nimble and Seltz search setups and the model judge.
 
 The model is served by Azure OpenAI when `AZURE_OPENAI_BASE_URL` (the deployment's OpenAI v1 URL, ending in
 `/openai/v1`) and `AZURE_OPENAI_API_KEY` are set, and by OpenAI with `OPENAI_API_KEY` otherwise. On Azure, the model
