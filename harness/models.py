@@ -27,6 +27,8 @@ class Answer:
     cost_units: float | None = None
     cost_unit: str | None = None
     error: str | None = None
+    error_class: str | None = None  # "ours" or "vendor" for a failure the runner caught; None for an answer the adapter gave.
+    attempts: list[dict[str, Any]] | None = None  # The failed tries before the answer. None when the first try answered.
     raw: Any = None  # The vendor's responses, with API keys removed. Saved apart from the answer row.
     queried_at: str = dataclasses.field(
         default_factory=lambda: datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"))
@@ -39,4 +41,6 @@ class Answer:
             "domain": self.domain, **values, "status": self.status, "error": self.error,
             "latency_ms": self.latency_ms, "cost_units": self.cost_units, "cost_unit": self.cost_unit,
             "queried_at": self.queried_at, "setup": self.setup, **({"extra": extra} if extra else {}),
+            **({"error_class": self.error_class} if self.error_class else {}),
+            **({"attempts": self.attempts} if self.attempts else {}),
         }

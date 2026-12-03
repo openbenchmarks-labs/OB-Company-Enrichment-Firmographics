@@ -114,13 +114,18 @@ def cmd_grade(tasks_path: Path, run_dir: Path, setup_names: list[str] | None, wo
     specs = registry.setups()
     jobs = []
     for setup in setups:
-        # A resumed run appends; the last answer for a company is the one that counts. A company with no answer or an
-        # error is graded wrong, as on the board; `run` asks again for it.
+        # A resumed run appends; the last answer for a company is the one that counts. Our own failure is left out of
+        # the score, as on the board; `run` asks again for it. A company with no answer or a vendor error is graded wrong.
         answers = {a["domain"]: a for a in runner.load_rows(runner.answers_path(run_dir, setup))}
-        missing = [company.domain for _, company, _ in tasks if answers.get(company.domain, {}).get("status") in (None, "error")]
+        ours = {company.domain for _, company, _ in tasks if answers.get(company.domain, {}).get("error_class") == "ours"}
+        if ours:
+            print(f"{setup}: {len(ours)} of {len(tasks)} companies left out (our own failure); run it again to fill them")
+        missing = [company.domain for _, company, _ in tasks
+                   if company.domain not in ours and answers.get(company.domain, {}).get("status") in (None, "error")]
         if missing:
             print(f"{setup}: no answer for {len(missing)} of {len(tasks)} companies (missing or error), graded wrong; run it again to fill them")
-        jobs += [(setup, row, company, truth, answers.get(company.domain, {})) for row, company, truth in tasks]
+        jobs += [(setup, row, company, truth, answers.get(company.domain, {})) for row, company, truth in tasks
+                 if company.domain not in ours]
 
     def grade(job: tuple) -> dict[str, Any]:
         setup, row, company, truth, answer = job

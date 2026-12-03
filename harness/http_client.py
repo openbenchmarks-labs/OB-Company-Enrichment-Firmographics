@@ -5,6 +5,7 @@ import dataclasses
 import re
 import threading
 import time
+from contextvars import ContextVar
 from datetime import datetime
 from typing import Any
 from urllib.parse import urlsplit
@@ -81,6 +82,16 @@ def session_for(url: str) -> requests.Session:
     return session
 
 
+TRIES: ContextVar[list[dict[str, Any]] | None] = ContextVar("tries", default=None)
+
+
+def record_try(attempt: int, latency_ms: int, failure: str) -> None:
+    """Keep a failed try of the call in progress, so the answer shows every attempt."""
+    tries = TRIES.get()
+    if tries is not None:
+        tries.append({"attempt": attempt, "latency_ms": latency_ms, "failure": failure})
+
+
 class HTTPError(RuntimeError):
     """A non-2xx response, raised by `request_json`."""
 
@@ -126,6 +137,8 @@ def request(
         try:
             response = session.request(method, url, headers=headers, params=params, json=json, timeout=timeout)
         except (requests.ConnectionError, requests.Timeout, requests.exceptions.ChunkedEncodingError) as error:
+            record_try(attempt, round((time.perf_counter() - started) * 1000 - (connect_ms() - connect_before)),
+                       f"{type(error).__name__}: {error}"[:300])
             # A connection that drops while the answer arrives means the vendor did the work; sending a POST again
             # would pay for it twice.
             if attempt == attempts or (method != "GET" and isinstance(error, requests.exceptions.ChunkedEncodingError)):
@@ -133,6 +146,8 @@ def request(
             time.sleep(2 ** attempt)
             continue
         latency_ms = round((time.perf_counter() - started) * 1000 - (connect_ms() - connect_before))
+        if response.status_code not in range(200, 300):
+            record_try(attempt, latency_ms, f"HTTP {response.status_code}")
         try:
             body: Any = response.json()
         except ValueError:
