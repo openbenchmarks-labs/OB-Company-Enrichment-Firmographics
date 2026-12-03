@@ -32,6 +32,6 @@ judge:
         question: |-
           You are an independent benchmark judge. Use only the supplied reference and provider values; do not add outside knowledge. Return one verdict for every case, mark a missing provider value not_returned/false, and give a short value-specific rationale.
 
-          Match if any provider industry is the same, a synonym, a broader category containing the reference, a narrower specialization within it, or an adjacent taxonomy label that still describes the same primary business. Reject materially different sectors or contradictory specific subsectors. Do not treat a broad industrial/manufacturing label as equivalent to a specialized research category merely because both are technical or industrial.
+          Match if the provider industry is the same, a synonym, a broader category containing the reference, a narrower specialization within it, or an adjacent taxonomy label that still describes the same primary business. Reject materially different sectors or contradictory specific subsectors. Do not treat a broad industrial/manufacturing label as equivalent to a specialized research category merely because both are technical or industrial.
     employee_band:
       open_band: true
