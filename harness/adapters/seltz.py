@@ -9,7 +9,6 @@ Nimble's search setups.
 from __future__ import annotations
 
 import json
-import time
 from typing import Any
 
 from harness import http_client
@@ -142,8 +141,6 @@ class SeltzSearch(Adapter):
         return {"query": search_query(company), "scope": self.settings["scope"], "max_results": int(self.settings.get("max_results", 10))}
 
     def lookup(self, company: Company) -> Answer:
-        connect_before = http_client.connect_ms()
-        started = time.perf_counter()
         request_body = self.request_body(company)
         headers = {"x-api-key": self.key("SELTZ_API_KEY"), "Content-Type": "application/json"}
         response = http_client.request_json("POST", SEARCH_URL, headers=headers, json=request_body, timeout=SEARCH_TIMEOUT)
@@ -168,9 +165,9 @@ class SeltzSearch(Adapter):
         except Exception as exc:
             status, error = "error", f"{type(exc).__name__}: {exc}"
         fields = {**company_record(value).fields(), "sources": value["sources"]} if status == "ok" and value else {}
+        # Latency is Seltz's search only; the extraction model's time is ours and stays in raw["extraction"].
         return self.answer(
-            company, status, fields,
-            latency_ms=round((time.perf_counter() - started) * 1000 - (http_client.connect_ms() - connect_before)),
+            company, status, fields, latency_ms=response.latency_ms,
             cost_units=1, cost_unit=SEARCH_COST_UNIT, error=error, raw=raw,
         )
 

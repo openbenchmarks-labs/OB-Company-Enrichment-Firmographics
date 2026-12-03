@@ -30,6 +30,8 @@ runs/<run>/
 
 `python -m harness.run run --tasks <file>` prints the plan and stops. Add `--execute` to call the tools, which costs money. Pass the same `--out` folder again to resume a run.
 
+An answer's `latency_ms` is the vendor's time, without our connection setup. For the Nimble and Seltz search setups it is the search request only; the extraction model's time is ours and is saved as `extraction.latency_ms` in the raw file. For Nimble agents it is our create request plus Nimble's own run time (`created_at` to `completed_at`), so the wait between our status checks is not counted.
+
 ## What `grade` writes
 
 `python -m harness.run grade --tasks <file> --run runs/<run>` grades every `<setup>.jsonl` in the folder (or `--setups`) and writes `graded.json`:

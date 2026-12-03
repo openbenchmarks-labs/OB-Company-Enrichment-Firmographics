@@ -9,6 +9,7 @@ from __future__ import annotations
 import random
 import threading
 import time
+from datetime import datetime
 from email.utils import parsedate_to_datetime
 from typing import Any
 from urllib.parse import quote
@@ -69,8 +70,6 @@ class NimbleSearch(Adapter):
         return extract_from_results(company.name, company.domain, hits, self.settings.get("extractor") or {})
 
     def lookup(self, company: Company) -> Answer:
-        connect_before = http_client.connect_ms()
-        started = time.perf_counter()
         request_body = self.request_body(company)
         headers = {"Authorization": f"Bearer {self.key('NIMBLE_API_KEY')}", "Content-Type": "application/json"}
         response = http_client.request_json("POST", SEARCH_URL, headers=headers, json=request_body, timeout=SEARCH_TIMEOUT)
@@ -88,9 +87,9 @@ class NimbleSearch(Adapter):
         except Exception as exc:
             status, error = "error", f"{type(exc).__name__}: {exc}"
         fields = {**company_record(value).fields(), "sources": value["sources"]} if status == "ok" and value else {}
+        # Latency is Nimble's search only; the extraction model's time is ours and stays in raw["extraction"].
         return self.answer(
-            company, status, fields,
-            latency_ms=round((time.perf_counter() - started) * 1000 - (http_client.connect_ms() - connect_before)),
+            company, status, fields, latency_ms=response.latency_ms,
             cost_units=1, cost_unit="nimble_search_request", error=error, raw=raw,
         )
 
@@ -162,6 +161,15 @@ def parse_agent_result(payload: Any) -> dict[str, Any]:
     return {**value, "sources": list(dict.fromkeys([*value["sources"], *citations]))}
 
 
+def _run_ms(state: dict[str, Any]) -> float | None:
+    """Nimble's own run time, created_at to completed_at, in ms; None when either time is missing."""
+    try:
+        created, completed = (datetime.fromisoformat(str(state[k]).replace("Z", "+00:00")) for k in ("created_at", "completed_at"))
+    except (KeyError, ValueError):
+        return None
+    return (completed - created).total_seconds() * 1000
+
+
 class NimbleAgents(Adapter):
     def request_body(self, company: Company) -> dict[str, Any]:
         return {
@@ -179,11 +187,12 @@ class NimbleAgents(Adapter):
         headers = {"Authorization": f"Bearer {self.key('NIMBLE_API_KEY')}", "Content-Type": "application/json"}
         body = self.request_body(company)
         raw: dict[str, Any] = {"request": body, "polls": [], "retries": []}
-        value, status, error, accepted = None, "error", None, False
+        value, status, error, accepted, create_ms, run_ms = None, "error", None, False, None, None
         try:
             deadline = started + RUN_TIMEOUT_S
             state = request_with_backoff("POST", RUNS_URL, headers=headers, json=body, timeout=60,
                                          deadline=deadline, retries=raw["retries"])
+            create_ms = (time.monotonic() - started) * 1000 - (http_client.connect_ms() - connect_before)
             raw["create_response"] = state
             accepted = True
             raw.update(agent_id=state["web_search_agent_id"], run_id=state["id"])
@@ -197,6 +206,7 @@ class NimbleAgents(Adapter):
                 raw["polls"].append(state)
             if state["status"] != "completed":
                 raise RuntimeError(f"Nimble agent run {state['status']}: {state.get('error') or state.get('error_message') or ''}")
+            run_ms = _run_ms(state)
             result = request_with_backoff("GET", url + "/result", headers=headers, timeout=60,
                                           deadline=time.monotonic() + 600, retries=raw["retries"])
             raw["response"] = result
@@ -206,9 +216,12 @@ class NimbleAgents(Adapter):
         except Exception as exc:
             error = f"{type(exc).__name__}: {exc}"
         fields = {**company_record(value).fields(), "sources": value["sources"]} if status == "ok" and value else {}
+        # A finished run is timed as our create request plus Nimble's own run time (created_at to completed_at), so the
+        # wait between our status checks is not counted. A run that did not finish keeps our own clock.
+        latency_ms = (create_ms + run_ms if run_ms is not None else
+                      (time.monotonic() - started) * 1000 - (http_client.connect_ms() - connect_before))
         return self.answer(
-            company, status, fields,
-            latency_ms=round((time.monotonic() - started) * 1000 - (http_client.connect_ms() - connect_before)),
+            company, status, fields, latency_ms=round(latency_ms),
             cost_units=1 if accepted else None, cost_unit="nimble_agent_run", error=error, raw=raw,
         )
 
