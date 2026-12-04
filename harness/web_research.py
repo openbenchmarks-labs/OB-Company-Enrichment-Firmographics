@@ -142,11 +142,9 @@ def parse_exa_v2_response(body: dict[str, Any], *, input_domain: str) -> dict[st
         set_if_missing("hq_city", headquarters.get("city"))
         set_if_missing("hq_country", headquarters.get("country"))
     workforce = properties.get("workforce")
-    # Exa's own entity total fills the band only when Exa gave no bound: a lower bound with no top ("10001+") is an
-    # open band, and closing it with the entity's LinkedIn member count turned "10001+" into "10001-337".
-    if (isinstance(workforce, dict) and isinstance(workforce.get("total"), int)
-            and value.get("headcount_min") is None and value.get("headcount_max") is None):
-        value["headcount_min"] = value["headcount_max"] = workforce["total"]
+    if isinstance(workforce, dict) and isinstance(workforce.get("total"), int):
+        set_if_missing("headcount_min", workforce["total"])
+        set_if_missing("headcount_max", workforce["total"])
 
     target = input_domain.lower().removeprefix("www.")
     # Only a LinkedIn result tied to the entity Exa retrieved from the company's own website counts. Search results
