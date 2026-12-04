@@ -9,9 +9,9 @@ from pathlib import Path
 from typing import Any
 
 from .company import employee_band
-from .http_client import TRIES, HTTPError, redact
+from .http_client import TRIES, redact
 from .models import Answer, Company
-from .tool_base import Adapter
+from .tool_base import Adapter, failure_class
 
 
 def load_rows(path: Path) -> list[dict[str, Any]]:
@@ -76,18 +76,6 @@ class _Pacer:
             delay = max(0.0, self.next_start - now)
             self.next_start = max(now, self.next_start) + self.seconds
         time.sleep(delay)
-
-
-# Refusals of our account: key refused (401, 403), out of credit (402), or our rate still over the limit after the
-# retries (429). Each is about our key, plan or pacing, not the vendor's answer.
-OUR_ACCOUNT = (401, 402, 403, 429)
-
-
-def failure_class(error: Exception) -> str:
-    """Classify a failure: "ours" when our account was refused or our own code failed; "vendor" for any other."""
-    if isinstance(error, HTTPError):
-        return "ours" if error.status in OUR_ACCOUNT else "vendor"
-    return "ours" if isinstance(error, (KeyError, TypeError, AttributeError, IndexError)) else "vendor"
 
 
 def run_setup(adapter: Adapter, companies: list[Company], out: Path, workers: int,

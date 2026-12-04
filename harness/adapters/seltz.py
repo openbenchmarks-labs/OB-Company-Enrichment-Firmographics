@@ -13,7 +13,7 @@ from typing import Any
 
 from harness import http_client
 from harness.models import Answer, Company
-from harness.tool_base import Adapter
+from harness.tool_base import Adapter, OurFailure, failure_class
 from harness.adapters.nimble import search_query
 from harness.company import normalize_domain
 from harness.web_research import (
@@ -146,7 +146,7 @@ class SeltzSearch(Adapter):
         response = http_client.request_json("POST", SEARCH_URL, headers=headers, json=request_body, timeout=SEARCH_TIMEOUT)
         body = response.body
         raw: dict[str, Any] = {"request": request_body, "response": body, "search_latency_ms": response.latency_ms}
-        status, value, error = "not_found", None, None
+        status, value, error, error_class = "not_found", None, None, None
         try:
             documents = body.get("documents") if isinstance(body, dict) else None
             if not isinstance(documents, list):
@@ -159,16 +159,19 @@ class SeltzSearch(Adapter):
                 hits = search_hits(documents, request_body["max_results"])
                 raw["answered_from"], raw["search_evidence"] = "extraction", hits
                 if hits:
-                    value, raw["extraction"] = extract_from_results(company.name, company.domain, hits,
-                                                                    self.settings.get("extractor") or {})
+                    try:
+                        value, raw["extraction"] = extract_from_results(company.name, company.domain, hits,
+                                                                        self.settings.get("extractor") or {})
+                    except Exception as exc:
+                        raise OurFailure(f"our extraction model: {type(exc).__name__}: {exc}") from exc
             status = "ok" if value and has_scored_value(value) else "not_found"
         except Exception as exc:
-            status, error = "error", f"{type(exc).__name__}: {exc}"
+            status, error, error_class = "error", f"{type(exc).__name__}: {exc}", failure_class(exc)
         fields = {**company_record(value).fields(), "sources": value["sources"]} if status == "ok" and value else {}
         # Latency is Seltz's search only; the extraction model's time is ours and stays in raw["extraction"].
         return self.answer(
             company, status, fields, latency_ms=response.latency_ms,
-            cost_units=1, cost_unit=SEARCH_COST_UNIT, error=error, raw=raw,
+            cost_units=1, cost_unit=SEARCH_COST_UNIT, error=error, error_class=error_class, raw=raw,
         )
 
 

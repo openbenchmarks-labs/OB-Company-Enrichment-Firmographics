@@ -146,7 +146,7 @@ def request(
             time.sleep(2 ** attempt)
             continue
         latency_ms = round((time.perf_counter() - started) * 1000 - (connect_ms() - connect_before))
-        if response.status_code not in range(200, 300):
+        if response.status_code in RETRY_STATUSES:  # a retried failure; a 404 or a long poll's 408 is an answer
             record_try(attempt, latency_ms, f"HTTP {response.status_code}")
         try:
             body: Any = response.json()
