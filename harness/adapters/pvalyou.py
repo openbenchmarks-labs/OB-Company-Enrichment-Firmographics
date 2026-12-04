@@ -69,7 +69,7 @@ class Pvalyou(Adapter):
                 json={"company": company.domain, "name": company.name, "tier": self.settings.get("tier", "basic")},
             )
         except http_client.HTTPError as error:
-            if error.status in (404, 422):
+            if error.status == 404:
                 return self.answer(company, "not_found", latency_ms=error.response.latency_ms,
                                    raw={"status": error.status, "body": error.response.body})
             raise
@@ -78,16 +78,18 @@ class Pvalyou(Adapter):
         while not body.get("record") and job_id:
             elapsed_ms = int((time.monotonic() - started) * 1000)
             if time.monotonic() - started > MAX_WAIT_S:
-                return self.answer(company, "error", latency_ms=elapsed_ms, error=f"no answer within {MAX_WAIT_S}s",
+                return self.answer(company, "error", latency_ms=None, error=f"no answer within {MAX_WAIT_S}s",
                                    raw={"job_id": job_id})
             if body.get("job_status") == "failed":
-                return self.answer(company, "not_found", latency_ms=elapsed_ms,
-                                   raw={"job_id": job_id, "outcome": body.get("error"), "message": body.get("message")})
+                return self.answer(company, "error", latency_ms=None,
+                                   error=f"job failed: {body.get('error') or 'no reason'}",
+                                   raw={"job_id": job_id, "outcome": body.get("error"), "message": body.get("message"), "poll_wall_ms": elapsed_ms})
             time.sleep(POLL_S)
             body = http_client.request_json("GET", f"{BASE}/company/jobs/{job_id}", headers=self.headers(),
                                             timeout=TIMEOUT).body or {}
         record = body.get("record")
-        latency_ms = int((time.monotonic() - started) * 1000)
+        # our 10 s polls and first connection are inside the wall clock, so latency is reported only for a direct answer
+        latency_ms = None if job_id else response.latency_ms
         if not record:
             return self.answer(company, "not_found", latency_ms=latency_ms, raw={"job_id": job_id})
         billing = body.get("billing") or {}
