@@ -139,9 +139,10 @@ def request(
         except (requests.ConnectionError, requests.Timeout, requests.exceptions.ChunkedEncodingError) as error:
             record_try(attempt, round((time.perf_counter() - started) * 1000 - (connect_ms() - connect_before)),
                        f"{type(error).__name__}: {error}"[:300])
-            # A connection that drops while the answer arrives means the vendor did the work; sending a POST again
-            # would pay for it twice.
-            if attempt == attempts or (method != "GET" and isinstance(error, requests.exceptions.ChunkedEncodingError)):
+            # A connection that drops while the answer arrives, or a read that times out, means the vendor may have
+            # done the work; sending a POST again would pay for it twice.
+            if attempt == attempts or (method != "GET" and isinstance(
+                    error, (requests.exceptions.ChunkedEncodingError, requests.ReadTimeout))):
                 raise
             time.sleep(2 ** attempt)
             continue
