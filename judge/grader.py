@@ -205,16 +205,15 @@ def _model_grade(field: str, reference: Any, provider: Any) -> Verdict:
     return verdict
 
 
-def grade_industry(truth: str | None, pred: str | None, others: list[str] | None = None) -> str:
-    """Right when an answered industry is the key's own words; otherwise the model judge decides."""
+def grade_industry(truth: str | None, pred: str | None) -> str:
+    """Right when the answer's primary industry is the key's own words; otherwise the model judge decides."""
     if not truth:
         return "not_scoreable"
-    answers = [str(a) for a in [pred, *(others or [])] if a and str(a).strip()]
-    if not answers:
+    if not pred or not str(pred).strip():
         return "wrong"
-    if any(_industry_norm(a) == _industry_norm(str(truth)) for a in answers):
+    if _industry_norm(str(pred)) == _industry_norm(str(truth)):
         return "correct"
-    return _model_grade("industry", str(truth), answers)
+    return _model_grade("industry", str(truth), [str(pred)])
 
 
 def _parse_band(raw: Any) -> tuple[int, int | None] | None:
@@ -304,10 +303,9 @@ def grade_linkedin_url(truth: str | None, pred: str | None, alternates: list[str
 
 
 def grade_row(truth: dict[str, Any], pred: dict[str, Any]) -> dict[str, str]:
-    others = pred.get("industries") or (pred.get("extra") or {}).get("industries")
     return {
         "hq": grade_hq(truth.get("hq"), pred.get("hq")),
-        "industry": grade_industry(truth.get("industry"), pred.get("industry"), others),
+        "industry": grade_industry(truth.get("industry"), pred.get("industry")),
         "employee_band": grade_employee_band(truth.get("employee_band"), pred.get("employee_band"), truth.get("employee_count")),
         "founded_year": grade_founded_year(truth.get("founded_year"), pred.get("founded_year")),
         "linkedin_url": grade_linkedin_url(truth.get("linkedin_url"), pred.get("linkedin_url"),

@@ -11,7 +11,7 @@ Published and maintained by **[OpenBenchmarks Labs](https://openbenchmarks.com)*
 Every tool receives the same company domains and is evaluated on five structured fields:
 
 - `hq`: Headquarters city and country (normalized via `judge/places.json` and US metro-area mappings in `judge/metros.json`; city names come from [GeoNames](https://www.geonames.org) under CC BY 4.0, metros from US Census Bureau data). A city those tables cannot place, such as a district outside the US, goes to the model judge in `judge/config.yaml`.
-- `industry`: Right when any industry in the answer is the key's own words. Otherwise a model judge (`gpt-5.6-terra`, question in `judge/config.yaml`) accepts the same industry, a synonym, a broader or narrower one, or an adjacent label for the same main business. Needs Azure OpenAI or OpenAI credentials (see `.env.example`).
+- `industry`: Only the answer's primary industry is graded; other labels in its list are not. Right when it is the key's own words. Otherwise a model judge (`gpt-5.6-terra`, question in `judge/config.yaml`) accepts the same industry, a synonym, a broader or narrower one, or an adjacent label for the same main business. Needs Azure OpenAI or OpenAI credentials (see `.env.example`).
 - `employee_band`: Headcount range: the same band, an exact count inside it, or an open band such as `10001+` holding any larger count. The key also keeps LinkedIn's member count for the company (people who list it as their employer), and an answer whose range holds that count, or an exact count within 5% of it, is right too.
 - `founded_year`: Founding year.
 - `linkedin_url`: The company's LinkedIn page, matched by its page name (the part after `/company/`).
