@@ -57,13 +57,14 @@ class CompanyEnrich(Adapter):
         try:
             response = http_client.request_json("GET", URL, headers=headers, params=params, timeout=TIMEOUT)
         except http_client.HTTPError as error:
+            # "Lookups that return no data are not charged" (companyenrich.com/pricing FAQ).
             if error.status == 404:
-                return self.answer(company, "not_found", latency_ms=error.response.latency_ms, cost_units=1.0,
+                return self.answer(company, "not_found", latency_ms=error.response.latency_ms, cost_units=0.0,
                                    cost_unit=COST_UNIT, raw={"status": 404, "body": error.response.body})
             raise
         body = response.body
         if not isinstance(body, dict) or not body.get("id"):
-            return self.answer(company, "not_found", latency_ms=response.latency_ms, cost_units=1.0,
+            return self.answer(company, "not_found", latency_ms=response.latency_ms, cost_units=0.0,
                                cost_unit=COST_UNIT, raw=body)
         return self.answer(company, "ok", parse(body).fields(), latency_ms=response.latency_ms, cost_units=1.0,
                            cost_unit=COST_UNIT, raw=body)
