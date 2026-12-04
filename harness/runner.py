@@ -78,10 +78,15 @@ class _Pacer:
         time.sleep(delay)
 
 
+# Refusals of our account: key refused (401, 403), out of credit (402), or our rate still over the limit after the
+# retries (429). Each is about our key, plan or pacing, not the vendor's answer.
+OUR_ACCOUNT = (401, 402, 403, 429)
+
+
 def failure_class(error: Exception) -> str:
-    """Classify a failure: "ours" when our key was refused or our own code failed; "vendor" for any other failure."""
+    """Classify a failure: "ours" when our account was refused or our own code failed; "vendor" for any other."""
     if isinstance(error, HTTPError):
-        return "ours" if error.status in (401, 403) else "vendor"
+        return "ours" if error.status in OUR_ACCOUNT else "vendor"
     return "ours" if isinstance(error, (KeyError, TypeError, AttributeError, IndexError)) else "vendor"
 
 

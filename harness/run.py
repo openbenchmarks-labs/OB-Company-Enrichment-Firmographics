@@ -112,7 +112,11 @@ def cmd_grade(tasks_path: Path, run_dir: Path, setup_names: list[str] | None, wo
     tasks = [(row, runner.company_of(row), runner.truth_of(row)) for row in rows]
     setups = setup_names or sorted(p.stem for p in run_dir.glob("*.jsonl"))
     specs = registry.setups()
+    # A setup may leave at most this share of companies out for our own failures; above it, its score would rest on a
+    # different set of companies from the other setups', so it is not graded until `run` fills them.
+    limit = (yaml.safe_load((ROOT / "benchmark.yaml").read_text()) or {}).get("order", {}).get("not_measured_max", 0.0)
     jobs = []
+    over = []
     for setup in setups:
         # A resumed run appends; the last answer for a company is the one that counts. Our own failure is left out of
         # the score, as on the board; `run` asks again for it. A company with no answer or a vendor error is graded wrong.
@@ -120,12 +124,19 @@ def cmd_grade(tasks_path: Path, run_dir: Path, setup_names: list[str] | None, wo
         ours = {company.domain for _, company, _ in tasks if answers.get(company.domain, {}).get("error_class") == "ours"}
         if ours:
             print(f"{setup}: {len(ours)} of {len(tasks)} companies left out (our own failure); run it again to fill them")
+        if len(ours) > limit * len(tasks):
+            over.append(setup)
+            continue
         missing = [company.domain for _, company, _ in tasks
                    if company.domain not in ours and answers.get(company.domain, {}).get("status") in (None, "error")]
         if missing:
             print(f"{setup}: no answer for {len(missing)} of {len(tasks)} companies (missing or error), graded wrong; run it again to fill them")
         jobs += [(setup, row, company, truth, answers.get(company.domain, {})) for row, company, truth in tasks
                  if company.domain not in ours]
+    if over:
+        print(f"not graded: {', '.join(over)} left out more than {limit:.0%} of companies for our own failures "
+              "(benchmark.yaml not_measured_max); run them again first")
+        return 1
 
     def grade(job: tuple) -> dict[str, Any]:
         setup, row, company, truth, answer = job
