@@ -16,6 +16,8 @@ TIMEOUT = 45
 
 def parse(body: dict[str, Any]) -> CompanyRecord:
     location = body.get("location") if isinstance(body.get("location"), dict) else {}
+    # PDL's v2 taxonomy label stands in when the v1 `industry` is empty.
+    industry = body.get("industry") or body.get("industry_v2")
     low, high = parse_employee_range(body.get("size"))
     if low is None and high is None:
         low, high = parse_employee_range(body.get("employee_count"))
@@ -27,8 +29,8 @@ def parse(body: dict[str, Any]) -> CompanyRecord:
         hq_country=location.get("country") or location.get("country_name"),
         hq_city=location.get("locality") or location.get("city") or location.get("name"),
         founded_year=body.get("founded"),
-        industry=body.get("industry"),
-        industries=[body["industry"]] if body.get("industry") else [],
+        industry=industry,
+        industries=[industry] if industry else [],
         linkedin_url=body.get("linkedin_url"),
         headcount_min=low,
         headcount_max=high,
