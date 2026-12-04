@@ -56,8 +56,10 @@ EXA_V2_OUTPUT_SCHEMA: dict[str, Any] = {
     },
 }
 # The fields the grader reads (judge/grader.py grade_row): a record that holds only the name or the domain we sent has
-# answered nothing.
-SCORING_FIELDS = tuple(key for key in OUTPUT_SCHEMA["properties"] if key not in ("sources", "legal_name", "primary_domain"))
+# answered nothing. The employee band starts at headcount_min (harness/company.py employee_band), so an upper bound
+# alone is no band either.
+SCORING_FIELDS = tuple(key for key in OUTPUT_SCHEMA["properties"]
+                       if key not in ("sources", "legal_name", "primary_domain", "headcount_max"))
 
 
 def instruction(input_name: str | None, input_domain: str) -> str:
