@@ -14,6 +14,7 @@ import requests
 from requests.adapters import HTTPAdapter
 from urllib3.connection import HTTPConnection, HTTPSConnection
 from urllib3.connectionpool import HTTPConnectionPool, HTTPSConnectionPool
+from urllib3.exceptions import ConnectTimeoutError, NameResolutionError
 
 RETRY_STATUSES = {429, 500, 502, 503, 504}
 # A field name that ends in a credential word, such as `apiKey`, `accessToken`, `X-Api-Token` or `Authorization`.
@@ -39,6 +40,22 @@ def between_ms(start: Any, end: Any) -> float | None:
                 - datetime.fromisoformat(str(start).replace("Z", "+00:00"))).total_seconds() * 1000
     except (ValueError, TypeError):
         return None
+
+
+def _cause(error: BaseException) -> BaseException | None:
+    """urllib3's error under a requests connection error (requests wraps it in a MaxRetryError)."""
+    reason = error.args[0] if error.args else None
+    return getattr(reason, "reason", reason) if isinstance(reason, BaseException) else None
+
+
+def not_sent(error: BaseException) -> bool:
+    """True when the request failed while connecting, before the vendor received any of it."""
+    return isinstance(error, requests.ConnectTimeout) or isinstance(_cause(error), ConnectTimeoutError)
+
+
+def our_dns(error: BaseException) -> bool:
+    """True when our resolver could not find the vendor's host: our network, not the vendor."""
+    return isinstance(_cause(error), NameResolutionError)
 
 
 def _timed(connection_cls: type) -> type:
@@ -139,10 +156,9 @@ def request(
         except (requests.ConnectionError, requests.Timeout, requests.exceptions.ChunkedEncodingError) as error:
             record_try(attempt, round((time.perf_counter() - started) * 1000 - (connect_ms() - connect_before)),
                        f"{type(error).__name__}: {error}"[:300])
-            # A connection that drops while the answer arrives, or a read that times out, means the vendor may have
-            # done the work; sending a POST again would pay for it twice.
-            if attempt == attempts or (method != "GET" and isinstance(
-                    error, (requests.exceptions.ChunkedEncodingError, requests.ReadTimeout))):
+            # Once a POST has left, the vendor may have done the work, whatever failed after (a dropped connection, a
+            # read timeout, a body that stalled); sending it again could pay twice. Only a failed connect is resent.
+            if attempt == attempts or (method != "GET" and not not_sent(error)):
                 raise
             time.sleep(2 ** attempt)
             continue
