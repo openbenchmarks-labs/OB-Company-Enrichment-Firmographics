@@ -1,6 +1,7 @@
 """CUFinder: one company enrichment call per domain."""
 from __future__ import annotations
 
+import dataclasses
 from typing import Any
 
 from harness import http_client
@@ -8,6 +9,7 @@ from harness.company import CompanyRecord
 from harness.models import Answer, Company
 from harness.tool_base import Adapter
 from harness.vendor_values import parse_employee_range
+from harness.web_research import has_scored_value
 
 URL = "https://api.cufinder.io/v3/companies/enrich"
 COST_UNIT = "cufinder_credit"
@@ -18,12 +20,21 @@ def _object(value: Any) -> dict[str, Any]:
     return value if isinstance(value, dict) else {}
 
 
-def _credits(body: Any) -> float:
+def _credits(body: Any) -> float | None:
     charged = _object(_object(_object(body).get("meta")).get("credits")).get("charged")
     try:
         return float(charged)
     except (TypeError, ValueError):
-        return 0.0
+        return None
+
+
+def _audit(body: Any) -> Any:
+    """The reply without the company's contact lists (emails, phones), which the audit does not need."""
+    if not isinstance(body, dict) or not isinstance(body.get("data"), dict):
+        return body
+    company = _object(body["data"].get("company"))
+    kept = {k: v for k, v in company.items() if k not in ("emails", "phones")}
+    return {**body, "data": {**body["data"], "company": kept}}
 
 
 def parse(company: dict[str, Any]) -> CompanyRecord:
@@ -54,18 +65,19 @@ class CUFinder(Adapter):
         try:
             response = http_client.request_json("POST", URL, headers=headers, json={"query": company.domain}, timeout=TIMEOUT)
         except http_client.HTTPError as error:
-            if error.status in (404, 422):
-                return self.answer(company, "not_found", latency_ms=error.response.latency_ms, cost_units=0.0,
-                                   cost_unit=COST_UNIT, raw={"status": error.status, "body": error.response.body})
+            if error.status == 404:
+                return self.answer(company, "not_found", latency_ms=error.response.latency_ms, cost_units=None,
+                                   cost_unit=COST_UNIT, raw={"status": error.status, "body": _audit(error.response.body)})
             raise
         body = response.body
         found = _object(_object(_object(body).get("data")).get("company"))
         credits = _credits(body)
-        if not found or not (found.get("name") or found.get("domain")):
+        record = parse(found) if found else None
+        if record is None or not has_scored_value(dataclasses.asdict(record)):
             return self.answer(company, "not_found", latency_ms=response.latency_ms, cost_units=credits,
-                               cost_unit=COST_UNIT, raw=body)
-        return self.answer(company, "ok", parse(found).fields(), latency_ms=response.latency_ms, cost_units=credits,
-                           cost_unit=COST_UNIT, raw=body)
+                               cost_unit=COST_UNIT, raw=_audit(body))
+        return self.answer(company, "ok", record.fields(), latency_ms=response.latency_ms, cost_units=credits,
+                           cost_unit=COST_UNIT, raw=_audit(body))
 
 
 def build(setup: str, spec: dict[str, Any], env: list[str]) -> Adapter:
