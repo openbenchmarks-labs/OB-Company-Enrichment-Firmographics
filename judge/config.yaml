@@ -1,19 +1,7 @@
 judge:
-  name: v2.1
-  outcomes:
-    correct: correct
-    wrong: wrong
-    not_scoreable: excluded
   fields:
     hq:
-      comparator: place
-      table:
-        file: judge/places.json
-        sha256: 1001d6bb0ef036971804bba0f2e8c3abf26d5a0d1ef8eb1c46758d07730eff51
       metro:
-        table:
-          file: judge/metros.json
-          sha256: a04feddf65f7ece5f152c67f59a2f4eac744a51ea29ff00e0916ebf7b056660b
         rules:
           city_metros:
             Brooklyn: '35614'
@@ -38,7 +26,6 @@ judge:
           - A different metropolitan area is wrong, even when it is nearby or in the same state: reference Stony Brook, provider New York City.
           - A reference city that names no place (bundesweit, nationwide) gives nothing to act on: such records are not scored and are not sent to you.
     industry:
-      comparator: model
       model:
         name: gpt-5.6-terra
         effort: medium
@@ -47,29 +34,4 @@ judge:
 
           Match if any provider industry is the same, a synonym, a broader category containing the reference, a narrower specialization within it, or an adjacent taxonomy label that still describes the same primary business. Reject materially different sectors or contradictory specific subsectors. Do not treat a broad industrial/manufacturing label as equivalent to a specialized research category merely because both are technical or industrial.
     employee_band:
-      comparator: employee_band
       open_band: true
-      minmax_only: true
-    founded_year:
-      comparator: year
-    linkedin_url:
-      comparator: url_slug
-      site: linkedin
-      percent_decode: true
-      trailing_period: true
-board:
-  item: pass_fail
-  average: rows
-  fields:
-  - hq
-  - industry
-  - employee_band
-  - founded_year
-  - linkedin_url
-  interval: wilson95
-  groups:
-    private-282:
-      sets:
-      - private-282
-  min_scored: 20
-  main: private-282

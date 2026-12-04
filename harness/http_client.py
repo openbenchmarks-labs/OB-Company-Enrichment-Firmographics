@@ -3,16 +3,82 @@ from __future__ import annotations
 
 import dataclasses
 import re
+import threading
 import time
+from datetime import datetime
 from typing import Any
+from urllib.parse import urlsplit
 
 import requests
+from requests.adapters import HTTPAdapter
+from urllib3.connection import HTTPConnection, HTTPSConnection
+from urllib3.connectionpool import HTTPConnectionPool, HTTPSConnectionPool
 
 RETRY_STATUSES = {429, 500, 502, 503, 504}
 # A field name that ends in a credential word, such as `apiKey`, `accessToken`, `X-Api-Token` or `Authorization`.
 # Matching only the end of the name keeps counts like `input_tokens`.
 SECRET_KEY = re.compile(r"(api[_-]?key|apikey|access[_-]?key|secret[_-]?key|token|secret|authorization|password)$", re.I)
 REDACTED = "***REDACTED***"
+
+_SESSIONS: dict[str, requests.Session] = {}
+_SESSIONS_LOCK = threading.Lock()
+_CONNECT = threading.local()
+
+
+def connect_ms() -> float:
+    """Milliseconds this thread has spent opening connections (DNS, TCP and TLS) so far. A timer subtracts the
+    change over the call it times, so no latency includes our connection setup, whichever call opens one."""
+    return getattr(_CONNECT, "ms", 0.0)
+
+
+def between_ms(start: Any, end: Any) -> float | None:
+    """Milliseconds between two of a vendor's ISO 8601 timestamps; None when either is missing or unreadable."""
+    try:
+        return (datetime.fromisoformat(str(end).replace("Z", "+00:00"))
+                - datetime.fromisoformat(str(start).replace("Z", "+00:00"))).total_seconds() * 1000
+    except (ValueError, TypeError):
+        return None
+
+
+def _timed(connection_cls: type) -> type:
+    class TimedConnection(connection_cls):
+        def connect(self) -> None:
+            started = time.perf_counter()
+            try:
+                super().connect()
+            finally:
+                _CONNECT.ms = connect_ms() + (time.perf_counter() - started) * 1000
+
+    return TimedConnection
+
+
+class _HTTPPool(HTTPConnectionPool):
+    ConnectionCls = _timed(HTTPConnection)
+
+
+class _HTTPSPool(HTTPSConnectionPool):
+    ConnectionCls = _timed(HTTPSConnection)
+
+
+class _TimedAdapter(HTTPAdapter):
+    def init_poolmanager(self, *args: Any, **kwargs: Any) -> None:
+        super().init_poolmanager(*args, **kwargs)
+        self.poolmanager.pool_classes_by_scheme = {"http": _HTTPPool, "https": _HTTPSPool}
+
+
+def session_for(url: str) -> requests.Session:
+    """The kept-open session for the URL's host, so calls reuse its connections."""
+    parts = urlsplit(url)
+    origin = f"{parts.scheme}://{parts.netloc}"
+    with _SESSIONS_LOCK:
+        session = _SESSIONS.get(origin)
+        if session is None:
+            session = requests.Session()
+            adapter = _TimedAdapter()
+            session.mount("http://", adapter)
+            session.mount("https://", adapter)
+            _SESSIONS[origin] = session
+    return session
 
 
 class HTTPError(RuntimeError):
@@ -53,16 +119,20 @@ def request(
     attempts: int = 3,
 ) -> Response:
     """Send one request. Retries connection errors, 429 and 5xx with backoff, and honours Retry-After."""
+    session = session_for(url)
     for attempt in range(1, attempts + 1):
+        connect_before = connect_ms()
         started = time.perf_counter()
         try:
-            response = requests.request(method, url, headers=headers, params=params, json=json, timeout=timeout)
-        except (requests.ConnectionError, requests.Timeout):
-            if attempt == attempts:
+            response = session.request(method, url, headers=headers, params=params, json=json, timeout=timeout)
+        except (requests.ConnectionError, requests.Timeout, requests.exceptions.ChunkedEncodingError) as error:
+            # A connection that drops while the answer arrives means the vendor did the work; sending a POST again
+            # would pay for it twice.
+            if attempt == attempts or (method != "GET" and isinstance(error, requests.exceptions.ChunkedEncodingError)):
                 raise
             time.sleep(2 ** attempt)
             continue
-        latency_ms = round((time.perf_counter() - started) * 1000)
+        latency_ms = round((time.perf_counter() - started) * 1000 - (connect_ms() - connect_before))
         try:
             body: Any = response.json()
         except ValueError:

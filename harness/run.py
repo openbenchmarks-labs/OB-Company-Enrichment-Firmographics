@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import subprocess
 from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timezone
 from pathlib import Path
@@ -28,6 +29,16 @@ def load_tools() -> dict[str, dict[str, Any]]:
         doc = yaml.safe_load(p.read_text()) or {}
         tools[doc.get("tool", p.stem)] = doc.get("setups") or {}
     return tools
+
+
+def harness_version() -> dict[str, Any]:
+    """The code an answer was produced with, saved on every answer so runs of different code are never compared as
+    one."""
+    def git(*args: str) -> str | None:
+        done = subprocess.run(["git", "-C", str(ROOT), *args], capture_output=True, text=True)
+        return done.stdout.strip() if done.returncode == 0 else None
+    status = git("status", "--porcelain")
+    return {"commit": git("rev-parse", "HEAD"), "dirty": None if status is None else bool(status)}
 
 
 def cmd_selftest(tasks_path: Path) -> int:
@@ -72,7 +83,7 @@ def _graded_run(setup: str, spec: dict[str, Any], case_slug: str, answer: dict[s
                     "detail": {"attribute_count": len(FIELDS)}})
     for f in scored:
         rationale = getattr(verdicts[f], "rationale", None)
-        model = CONFIG["judge"]["fields"][f].get("model") or {}
+        model = CONFIG["judge"]["fields"].get(f, {}).get("model") or {}
         detail = ({"judge_method": "model", "judge_model": model.get("name"), "judge_reasoning_effort": model.get("effort"),
                    "rationale": rationale} if rationale is not None else {"judge_method": "code", "rationale": None})
         metrics.append({"metric_name": f"reference_correct_{GRADED_NAMES[f]}", "metric_value": int(verdicts[f] == "correct"),
@@ -85,6 +96,7 @@ def _graded_run(setup: str, spec: dict[str, Any], case_slug: str, answer: dict[s
         "provider_slug": setup, "provider_name": setup, "case_slug": case_slug, "status": answer.get("status"),
         "latency_ms": answer.get("latency_ms"), "normalized": normalized, "cost_units": answer.get("cost_units"),
         "cost_unit": answer.get("cost_unit"), "error": answer.get("error"), "queried_at": answer.get("queried_at"),
+        "harness": answer.get("harness"),
         "audit": {"request": {"endpoint": spec.get("endpoint"), "settings": spec.get("settings")}, "raw_response": raw},
         "metrics": metrics,
     }
@@ -164,8 +176,9 @@ def cmd_run(tasks_path: Path, setup_names: list[str] | None, out: Path, execute:
     if blocked:
         print(f"\nNot running: missing credentials for {', '.join(blocked)}")
         return 1
+    version = harness_version()
     for adapter in adapters:
-        counts = runner.run_setup(adapter, companies, out, workers)
+        counts = runner.run_setup(adapter, companies, out, workers, version)
         print(f"{adapter.setup}: {counts}", flush=True)
     print(f"\nAnswers are in {out}/<setup>.jsonl. Grade them with: python -m harness.run grade --tasks {tasks_path} --run {out}")
     return 0
