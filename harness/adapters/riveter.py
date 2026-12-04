@@ -1,9 +1,9 @@
 """Riveter: one AI agent per row fills the enrichment columns (setup riveter-enrich).
 
-The recipe (task prompt, the ten typed output columns of the shared schema, the per-row credit budget, the tools) is
-saved once per process with POST /v1/enrichments (free). Each company then runs as one row through POST /v1/enrich,
-and the filled cells and their source URLs are read back from the run's dataset. API reference:
-https://docs.riveterhq.com
+The recipe (task prompt, the typed output columns of the shared schema, the per-row credit budget, the tools) is
+saved once per process with POST /v1/enrichments (free). Each company then runs as one inline row through POST
+/v1/enrich, and its columnar output (one cell per column, with its sources) is read from GET /v1/runs/{id}/result.
+API reference: https://docs.riveterhq.com
 """
 from __future__ import annotations
 
@@ -15,15 +15,19 @@ from typing import Any
 import requests
 
 from harness import http_client
+from harness.http_client import between_ms
 from harness.models import Answer, Company
 from harness.tool_base import Adapter
-from harness.web_research import OUTPUT_SCHEMA, SCORING_FIELDS, company_record, has_scored_value, parse_structured_value
+from harness.web_research import OUTPUT_SCHEMA, company_record, has_scored_value, parse_structured_value
 
 API_BASE = "https://api.riveterhq.com/v1"
 USER_AGENT = "openbenchmarks-company-enrichment/1.0"
 INPUT_NAME_COLUMN = "Company Name"
 INPUT_DOMAIN_COLUMN = "Company Domain"
 TIMEOUT = 90
+# The shared schema's columns, one Riveter output column each. Not SCORING_FIELDS: a scored-field change must not
+# drop a column the response still has to carry.
+OUTPUT_COLUMNS = tuple(key for key in OUTPUT_SCHEMA["properties"] if key != "sources")
 POLL_WAIT_S = 50
 POLL_FLOOR_S = 10
 # A run given up on keeps billing while the rerun starts another; the agent's own bound is the credit budget.
@@ -99,7 +103,7 @@ def recipe(additional_tools: list[str], budget: float) -> dict[str, Any]:
         "prompt": TASK_PROMPT,
         "input_columns": [INPUT_NAME_COLUMN, INPUT_DOMAIN_COLUMN],
         "output": [
-            {"name": key, "prompt": COLUMN_PROMPTS[key], "output_schema": column_schema(key)} for key in SCORING_FIELDS
+            {"name": key, "prompt": COLUMN_PROMPTS[key], "output_schema": column_schema(key)} for key in OUTPUT_COLUMNS
         ],
         "budget": budget,
         "budget_locked": True,
@@ -132,21 +136,21 @@ def _drop_kickoffs_older_than_a_minute() -> None:
         _KICKOFF_TIMES.popleft()
 
 
-def parse_row(row: dict[str, Any]) -> dict[str, Any]:
-    """The schema object from the row's cells: an `ok` cell is the value, anything else null; sources from the cells."""
-    cells = row.get("cells")
-    if not isinstance(cells, dict):
-        raise ValueError("Riveter row had no cells")
-    failed = sorted(key for key in SCORING_FIELDS if isinstance(cells.get(key), dict) and cells[key].get("state") == "failed")
-    if failed:
-        raise ValueError(f"Riveter left cells failed: {', '.join(failed)}")
+def parse_output(output: Any) -> dict[str, Any]:
+    """The schema object from an inline run's columnar output: one cell per column, each a list of one entry per row.
+    A failed cell fails the row; any other cell's value is the answer, and its sources are kept."""
+    if not isinstance(output, dict):
+        raise ValueError("Riveter run had no columnar output")
     value: dict[str, Any] = {}
     sources: list[str] = []
-    for key in SCORING_FIELDS:
-        cell = cells.get(key)
-        if not isinstance(cell, dict):
-            raise ValueError(f"Riveter row had no cell for {key}")
-        value[key] = cell.get("value") if cell.get("state") == "ok" else None
+    for key in OUTPUT_COLUMNS:
+        entries = output.get(key)
+        if not isinstance(entries, list) or len(entries) != 1 or not isinstance(entries[0], dict):
+            raise ValueError(f"Riveter output had no single cell for {key}")
+        cell = entries[0]
+        if cell.get("state") == "failed":
+            raise ValueError(f"Riveter left cell failed: {key}")
+        value[key] = cell.get("value")
         sources.extend(url for url in cell.get("sources") or [] if isinstance(url, str) and url)
     industries = value.get("industries")
     value["industries"] = industries if isinstance(industries, list) else [industries] if industries not in (None, "") else []
@@ -204,38 +208,35 @@ class Riveter(Adapter):
         enrichment = self.saved_enrichment()
         request_body = kickoff_body(company, enrichment["id"])
         wait_for_kickoff_slot()
-        started = time.perf_counter()
         kickoff = self.call("POST", "/enrich", attempts=1, json=request_body)
         if not isinstance(kickoff, dict) or not isinstance(kickoff.get("id"), str):
             raise ValueError("Riveter did not return a run")
         if kickoff.get("legacy"):
             raise ValueError(f"Riveter ran the legacy pipeline: {kickoff['legacy']}")
         run = self.poll_run(kickoff["id"])
-        latency_ms = round((time.perf_counter() - started) * 1000)
         if run.get("status") != "success":
             error = run.get("error") or {}
             reason = run.get("stopped_reason") or (error.get("message") if isinstance(error, dict) else None)
             raise ValueError(f"Riveter run {kickoff['id']} ended {run.get('status')}: {reason}")
-        dataset_id = run.get("dataset_id") or kickoff.get("dataset_id")
-        if not isinstance(dataset_id, str) or not dataset_id:
-            raise ValueError(f"Riveter run {run.get('id')} named no dataset")
-        rows = self.call("GET", f"/datasets/{dataset_id}/rows", params={"limit": 1})
-        rows = rows.get("rows") if isinstance(rows, dict) else None
-        if not rows or not isinstance(rows[0], dict):
-            raise ValueError(f"Riveter dataset {dataset_id} returned no row")
-        value = parse_row(rows[0])
-        credits = float(run.get("credits_used") or 0)
+        result = self.call("GET", f"/runs/{kickoff['id']}/result", attempts=1)
+        output = result.get("output") if isinstance(result, dict) else None
+        value = parse_output(output)
+        # The vendor's own clock: the run's start to finish. Our kickoff and poll round trips are not in it.
+        run_ms = between_ms(run.get("started_at"), run.get("finished_at"))
+        latency_ms = None if run_ms is None else round(run_ms)
+        credits = run.get("credits_used")
         raw = {
             "enrichment": {key: enrichment.get(key) for key in ("id", "name", "tools", "budget_credits_per_row", "budget_locked", "version")},
             "request": {"method": "POST", "url": f"{API_BASE}/enrich", "body": request_body},
             "run": run,
-            "row": rows[0],
+            "output": output,
             "sources": value["sources"],
         }
+        cost = {"cost_units": float(credits) if credits is not None else None, "cost_unit": COST_UNIT}
         if not has_scored_value(value):
-            return self.answer(company, "not_found", latency_ms=latency_ms, cost_units=credits, cost_unit=COST_UNIT, raw=raw)
+            return self.answer(company, "not_found", latency_ms=latency_ms, raw=raw, **cost)
         return self.answer(company, "ok", {**company_record(value).fields(), "sources": value["sources"]},
-                           latency_ms=latency_ms, cost_units=credits, cost_unit=COST_UNIT, raw=raw)
+                           latency_ms=latency_ms, raw=raw, **cost)
 
 
 def build(setup: str, spec: dict[str, Any], env: list[str]) -> Adapter:
