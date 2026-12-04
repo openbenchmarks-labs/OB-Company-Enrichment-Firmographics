@@ -8,7 +8,6 @@ setups:
     endpoint: POST https://api.extruct.ai/v1/deep_research_tasks
     settings:
       depth: high
-      output_schema: extruct
       max_workers: 3
     pricing:
       usd: null

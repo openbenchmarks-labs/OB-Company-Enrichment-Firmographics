@@ -38,7 +38,7 @@ OUTPUT_SCHEMA = {
 def brief(company: Company) -> str:
     return (
         instruction(company.name, company.domain)
-        + "\n\nOmit any field you cannot verify; do not guess. "
+        + "\n\nThis schema has no null values: where the instruction above says null or [], leave that field out. Omit any field you cannot verify; do not guess. "
         "LinkedIn URL must be the main /company/ or /school/ page of THIS "
         "identity — never a person, post, department, library, alumni, or "
         "division page. Headcount: LinkedIn company-size BAND (for example "
@@ -96,7 +96,7 @@ class Extruct(Adapter):
 
     def lookup(self, company: Company) -> Answer:
         depth = self.settings.get("depth", "high")
-        started = time.perf_counter()
+        # the task response has no run clock; the wall time here includes our 15 s polls, so it is not reported
         created = self.request("POST", URL, {"brief": brief(company), "depth": depth, "output_schema": OUTPUT_SCHEMA})
         task_id = created.get("id")
         if not task_id:
@@ -116,10 +116,10 @@ class Extruct(Adapter):
             raise RuntimeError(f"task {task_id} done without schema fields")
         agents = latest.get("agents")
         cost_units = (agents if isinstance(agents, int) else len(agents or [])) * 2
-        latency_ms = round((time.perf_counter() - started) * 1000)
+        latency_ms = None
         value = {
             "legal_name": _text(fields.get("legal_name")),
-            "primary_domain": _text(fields.get("primary_domain")) or company.domain,
+            "primary_domain": _text(fields.get("primary_domain")),
             "hq_country": _text(fields.get("hq_country")),
             "hq_city": _text(fields.get("hq_city")),
             "founded_year": _int(fields.get("founded_year")),
@@ -134,7 +134,9 @@ class Extruct(Adapter):
                "degradation_reasons": report.get("degradation_reasons") or [], "response": latest}
         if not has_scored_value(value):
             return self.answer(company, "not_found", latency_ms=latency_ms, cost_units=cost_units, cost_unit=COST_UNIT, raw=raw)
-        return self.answer(company, "ok", {**company_record(value).fields(), "sources": value["sources"]},
+        # the echoed input domain is identity for the record only; it does not make a reply a match
+        identity = {**value, "primary_domain": value["primary_domain"] or company.domain}
+        return self.answer(company, "ok", {**company_record(identity).fields(), "sources": value["sources"]},
                            latency_ms=latency_ms, cost_units=cost_units, cost_unit=COST_UNIT, raw=raw)
 
 
