@@ -119,15 +119,19 @@ def _same_metro(a: set[str], b: set[str]) -> bool:
     return bool({CBSA[m] for m in a} & {CBSA[m] for m in b}) or _pair_in(SAME_AREA, a, b)
 
 
-def _parse_hq(raw: str | None) -> tuple[list[str], set[str]]:
+def _parse_hq(raw: str | None, *, city_only: bool = False) -> tuple[list[str], set[str]]:
     """City readings and country codes. "Sandton, Johannesburg, ZA" and "Palo Alto or San Francisco, US" give every
     city they name; "RO or Romania" and "England/GB" every country."""
     parts = [p.strip() for p in str(raw or "").split(",") if p.strip()]
     if not parts:
         return [], set()
-    countries = {COUNTRY_MAP.get(_norm_text(c), _norm_text(c)) for c in re.split(r"\s+or\s+|/", parts[-1]) if c.strip()}
+    country_names = [_norm_text(c) for c in re.split(r"\s+or\s+|/", parts[-1]) if c.strip()]
+    has_country = not city_only and (
+        len(parts) > 1 or (bool(country_names) and all(name in COUNTRY_MAP for name in country_names))
+    )
+    countries = {COUNTRY_MAP.get(name, name) for name in country_names} if has_country else set()
     cities = []
-    for i, part in enumerate(parts[:-1]):
+    for i, part in enumerate(parts[:-1] if has_country else parts):
         for piece in PLACE_SPLIT.split(part):
             norm = _norm_text(piece)
             # After the first part, keep only known cities: "Buffalo, New York" names the state, not New York City.
@@ -136,19 +140,21 @@ def _parse_hq(raw: str | None) -> tuple[list[str], set[str]]:
     return cities, countries
 
 
-def grade_hq(truth: str | None, pred: str | None) -> str:
-    if not truth:
+def grade_hq(truth: str | None, pred: str | None, *, truth_city_only: bool = False) -> str:
+    if not truth or not truth.strip():
         return "not_scoreable"
     if not pred:
         return "wrong"
-    t_cities, t_countries = _parse_hq(truth)
+    t_cities, t_countries = _parse_hq(truth, city_only=truth_city_only)
     if t_cities and set(t_cities) <= NO_PLACE:
         return "not_scoreable"
     p_cities, p_countries = _parse_hq(pred)
-    if not t_countries & p_countries:
+    if t_countries and not t_countries & p_countries:
         return "wrong"
-    if not t_cities or set(t_cities) & set(p_cities) or t_countries <= CITY_STATES:
+    if not t_cities or set(t_cities) & set(p_cities) or (t_countries and t_countries <= CITY_STATES):
         return "correct"
+    if not p_cities:
+        return "wrong"
     if any(_one_name(t, p) for t in t_cities for p in p_cities):
         return "correct"
     if "US" not in t_countries:
@@ -306,7 +312,7 @@ def grade_linkedin_url(truth: str | None, pred: str | None, alternates: list[str
 def grade_row(truth: dict[str, Any], pred: dict[str, Any]) -> dict[str, str]:
     others = pred.get("industries") or (pred.get("extra") or {}).get("industries")
     return {
-        "hq": grade_hq(truth.get("hq"), pred.get("hq")),
+        "hq": grade_hq(truth.get("hq"), pred.get("hq"), truth_city_only=truth.get("hq_city_only", False)),
         "industry": grade_industry(truth.get("industry"), pred.get("industry"), others),
         "employee_band": grade_employee_band(truth.get("employee_band"), pred.get("employee_band"), truth.get("employee_count")),
         "founded_year": grade_founded_year(truth.get("founded_year"), pred.get("founded_year")),
