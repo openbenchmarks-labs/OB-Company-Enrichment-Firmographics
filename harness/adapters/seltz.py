@@ -4,8 +4,9 @@ Answer (seltz-companies): one Answer request with a JSON-schema answer, scoped b
 Search (seltz-search-web, seltz-search-companies): one Search request at the setup's `scope`. seltz-search-companies
 sends "<name> <domain>" instead of the shared query (`query: name_domain`), the short form Seltz asked for. Its results mix web pages with company profiles
 (`properties.company`, from the company's LinkedIn page). When a profile names the input's website, its fields are the
-answer as Seltz gives them; a field the profile lacks stays empty. When none does, a model reads the results, as for
-Nimble's search setups.
+answer as Seltz gives them, and when it lacks a scored field a model reads all the results for the fields it lacks
+(the profile's own values always stay). When no profile names the website, a model reads the results, as for Nimble's
+search setups.
 """
 from __future__ import annotations
 
@@ -120,6 +121,44 @@ def profile_value(found: dict[str, Any]) -> dict[str, Any]:
     return value
 
 
+# Scored fields a profile can lack, each with the keys filled together: a headcount range is one answer, and a city is
+# taken only when its country agrees with the profile's.
+GAP_FIELDS = {
+    "hq": ("hq_city", "hq_country"),
+    "founded_year": ("founded_year",),
+    "industry": ("industry", "industries"),
+    "employee_band": ("headcount_min", "headcount_max"),
+    "linkedin_url": ("linkedin_url",),
+}
+
+
+def _empty(value: Any) -> bool:
+    return value in (None, "", [])
+
+
+def profile_gaps(value: dict[str, Any]) -> list[str]:
+    """The scored fields a profile answer lacks."""
+    return [field for field, keys in GAP_FIELDS.items() if _empty(value.get(keys[0]))]
+
+
+def fill_gaps(profile: dict[str, Any], extracted: dict[str, Any]) -> dict[str, Any]:
+    """The profile answer with the fields it lacks taken from the extraction model's answer. The profile's own values
+    always stay; a headquarters city is taken only when its country agrees with the profile's (or the profile has none)."""
+    value = dict(profile)
+    for field in profile_gaps(profile):
+        keys = GAP_FIELDS[field]
+        if _empty(extracted.get(keys[0])):
+            continue
+        if field == "hq":
+            ours, theirs = profile.get("hq_country"), extracted.get("hq_country")
+            if not _empty(ours) and str(ours).strip().casefold() != str(theirs or "").strip().casefold():
+                continue
+        value.update({key: extracted.get(key) for key in keys if _empty(profile.get(key)) or field != "hq"})
+    if value != profile:
+        value["sources"] = list(dict.fromkeys([*profile.get("sources", []), *extracted.get("sources", [])]))
+    return value
+
+
 def search_hits(documents: list[Any], max_results: int) -> list[dict[str, str]]:
     """Unique result URLs with their text, in Seltz's order, for the extraction model."""
     hits: list[dict[str, str]] = []
@@ -147,6 +186,14 @@ class SeltzSearch(Adapter):
             return f"{company.name} {company.domain}" if company.name else company.domain
         return search_query(company)
 
+    def extract(self, company: Company, hits: list[dict[str, str]], raw: dict[str, Any]) -> dict[str, Any]:
+        try:
+            value, raw["extraction"] = extract_from_results(company.name, company.domain, hits,
+                                                            self.settings.get("extractor") or {})
+        except Exception as exc:
+            raise OurFailure(f"our extraction model: {type(exc).__name__}: {exc}") from exc
+        return value
+
     def lookup(self, company: Company) -> Answer:
         request_body = self.request_body(company)
         headers = {"x-api-key": self.key("SELTZ_API_KEY"), "Content-Type": "application/json"}
@@ -159,18 +206,17 @@ class SeltzSearch(Adapter):
             if not isinstance(documents, list):
                 raise ValueError("Seltz Search returned no documents array")
             found = profile_for(documents, company)
+            hits = search_hits(documents, request_body["max_results"])
             if found:
                 raw["answered_from"], raw["profile_rank"] = "profile", found["rank"]
                 value = profile_value(found)
+                if hits and profile_gaps(value):
+                    raw["answered_from"], raw["search_evidence"] = "profile+extraction", hits
+                    value = fill_gaps(value, self.extract(company, hits, raw))
             else:
-                hits = search_hits(documents, request_body["max_results"])
                 raw["answered_from"], raw["search_evidence"] = "extraction", hits
                 if hits:
-                    try:
-                        value, raw["extraction"] = extract_from_results(company.name, company.domain, hits,
-                                                                        self.settings.get("extractor") or {})
-                    except Exception as exc:
-                        raise OurFailure(f"our extraction model: {type(exc).__name__}: {exc}") from exc
+                    value = self.extract(company, hits, raw)
             status = "ok" if value and has_scored_value(value) else "not_found"
         except Exception as exc:
             status, error, error_class = "error", f"{type(exc).__name__}: {exc}", failure_class(exc)
