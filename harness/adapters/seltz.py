@@ -1,8 +1,8 @@
 """Seltz, in two forms.
 
 Answer (seltz-companies): one Answer request with a JSON-schema answer, scoped by the setup's `scope`.
-Search (seltz-search-web, seltz-search-companies): one Search request at the setup's `scope`. seltz-search-companies
-sends "<name> <domain>" instead of the shared query (`query: name_domain`), the short form Seltz asked for. Its results mix web pages with company profiles
+Search (seltz-search-web, seltz-search-companies): one Search request at the setup's `scope`. Both send "<name> <domain>"
+instead of the shared query (`query: name_domain`), the short form Seltz asked for. Their results mix web pages with company profiles
 (`properties.company`, from the company's LinkedIn page). When a profile names the input's website, its fields are the
 answer as Seltz gives them, and when it lacks a scored field a model reads all the results for the fields it lacks
 (the profile's own values always stay). When no profile names the website, a model reads the results, as for Nimble's

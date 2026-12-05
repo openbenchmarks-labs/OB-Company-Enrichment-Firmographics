@@ -24,6 +24,7 @@ setups:
     - OPENAI_API_KEY
     settings:
       scope: web
+      query: name_domain
       max_results: 10
       extractor:
         model: gpt-5.6-terra
