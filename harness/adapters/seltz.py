@@ -4,9 +4,10 @@ Answer (seltz-companies): one Answer request with a JSON-schema answer, scoped b
 Search (seltz-search-web, seltz-search-companies): one Search request at the setup's `scope`. seltz-search-companies
 sends "<name> <domain>" instead of the shared query (`query: name_domain`), the short form Seltz asked for. Its results mix web pages with company profiles
 (`properties.company`, from the company's LinkedIn page). When a profile names the input's website, its fields are the
-answer as Seltz gives them, and when it lacks a scored field a model reads all the results for the fields it lacks
-(the profile's own values always stay). When no profile names the website, a model reads the results, as for Nimble's
-search setups.
+answer as Seltz gives them, with two corrections by our extraction model. When results from the company's own website
+are among them, a model reads those pages, and a headquarters or founding year the site states replaces the profile's
+(the company's own website wins over its LinkedIn page). When a scored field is still empty, a model reads all the
+results for it. When no profile names the website, a model reads the results, as for Nimble's search setups.
 """
 from __future__ import annotations
 
@@ -159,6 +160,30 @@ def fill_gaps(profile: dict[str, Any], extracted: dict[str, Any]) -> dict[str, A
     return value
 
 
+# Fields the company's own website overrides on a profile: facts the site states. Industry and headcount stay the
+# profile's (LinkedIn's label and band), and so does the LinkedIn URL (the profile is that page).
+SITE_FIELDS = {"hq": ("hq_city", "hq_country"), "founded_year": ("founded_year",)}
+
+
+def site_hits(hits: list[dict[str, str]], company: Company) -> list[dict[str, str]]:
+    """The results on the company's own website (its domain or a subdomain)."""
+    domain = normalize_domain(company.domain) or ""
+    return [hit for hit in hits if domain and (
+        (host := normalize_domain(hit["url"]) or "") == domain or host.endswith("." + domain))]
+
+
+def site_overrides(profile: dict[str, Any], site: dict[str, Any]) -> dict[str, Any]:
+    """The profile answer with the headquarters and founding year the company's own website states. A headquarters is
+    taken only whole, city and country together."""
+    value = dict(profile)
+    for keys in SITE_FIELDS.values():
+        if all(not _empty(site.get(key)) for key in keys):
+            value.update({key: site.get(key) for key in keys})
+    if value != profile:
+        value["sources"] = list(dict.fromkeys([*profile.get("sources", []), *site.get("sources", [])]))
+    return value
+
+
 def search_hits(documents: list[Any], max_results: int) -> list[dict[str, str]]:
     """Unique result URLs with their text, in Seltz's order, for the extraction model."""
     hits: list[dict[str, str]] = []
@@ -210,8 +235,14 @@ class SeltzSearch(Adapter):
             if found:
                 raw["answered_from"], raw["profile_rank"] = "profile", found["rank"]
                 value = profile_value(found)
+                own = site_hits(hits, company)
+                if own:
+                    raw["answered_from"], raw["site_evidence"] = "profile+site", own
+                    site = self.extract(company, own, raw)
+                    raw["site_extraction"] = raw.pop("extraction", None)
+                    value = fill_gaps(site_overrides(value, site), site)
                 if hits and profile_gaps(value):
-                    raw["answered_from"], raw["search_evidence"] = "profile+extraction", hits
+                    raw["answered_from"], raw["search_evidence"] = raw["answered_from"] + "+extraction", hits
                     value = fill_gaps(value, self.extract(company, hits, raw))
             else:
                 raw["answered_from"], raw["search_evidence"] = "extraction", hits
