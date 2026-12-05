@@ -5,6 +5,7 @@ import dataclasses
 import re
 import threading
 import time
+from contextvars import ContextVar
 from datetime import datetime
 from typing import Any
 from urllib.parse import urlsplit
@@ -13,6 +14,7 @@ import requests
 from requests.adapters import HTTPAdapter
 from urllib3.connection import HTTPConnection, HTTPSConnection
 from urllib3.connectionpool import HTTPConnectionPool, HTTPSConnectionPool
+from urllib3.exceptions import ConnectTimeoutError, NameResolutionError
 
 RETRY_STATUSES = {429, 500, 502, 503, 504}
 # A field name that ends in a credential word, such as `apiKey`, `accessToken`, `X-Api-Token` or `Authorization`.
@@ -38,6 +40,22 @@ def between_ms(start: Any, end: Any) -> float | None:
                 - datetime.fromisoformat(str(start).replace("Z", "+00:00"))).total_seconds() * 1000
     except (ValueError, TypeError):
         return None
+
+
+def _cause(error: BaseException) -> BaseException | None:
+    """urllib3's error under a requests connection error (requests wraps it in a MaxRetryError)."""
+    reason = error.args[0] if error.args else None
+    return getattr(reason, "reason", reason) if isinstance(reason, BaseException) else None
+
+
+def not_sent(error: BaseException) -> bool:
+    """True when the request failed while connecting, before the vendor received any of it."""
+    return isinstance(error, requests.ConnectTimeout) or isinstance(_cause(error), ConnectTimeoutError)
+
+
+def our_dns(error: BaseException) -> bool:
+    """True when our resolver could not find the vendor's host: our network, not the vendor."""
+    return isinstance(_cause(error), NameResolutionError)
 
 
 def _timed(connection_cls: type) -> type:
@@ -79,6 +97,16 @@ def session_for(url: str) -> requests.Session:
             session.mount("https://", adapter)
             _SESSIONS[origin] = session
     return session
+
+
+TRIES: ContextVar[list[dict[str, Any]] | None] = ContextVar("tries", default=None)
+
+
+def record_try(attempt: int, latency_ms: int, failure: str) -> None:
+    """Keep a failed try of the call in progress, so the answer shows every attempt."""
+    tries = TRIES.get()
+    if tries is not None:
+        tries.append({"attempt": attempt, "latency_ms": latency_ms, "failure": failure})
 
 
 class HTTPError(RuntimeError):
@@ -126,13 +154,17 @@ def request(
         try:
             response = session.request(method, url, headers=headers, params=params, json=json, timeout=timeout)
         except (requests.ConnectionError, requests.Timeout, requests.exceptions.ChunkedEncodingError) as error:
-            # A connection that drops while the answer arrives means the vendor did the work; sending a POST again
-            # would pay for it twice.
-            if attempt == attempts or (method != "GET" and isinstance(error, requests.exceptions.ChunkedEncodingError)):
+            record_try(attempt, round((time.perf_counter() - started) * 1000 - (connect_ms() - connect_before)),
+                       f"{type(error).__name__}: {error}"[:300])
+            # Once a POST has left, the vendor may have done the work, whatever failed after (a dropped connection, a
+            # read timeout, a body that stalled); sending it again could pay twice. Only a failed connect is resent.
+            if attempt == attempts or (method != "GET" and not not_sent(error)):
                 raise
             time.sleep(2 ** attempt)
             continue
         latency_ms = round((time.perf_counter() - started) * 1000 - (connect_ms() - connect_before))
+        if response.status_code in RETRY_STATUSES:  # a retried failure; a 404 or a long poll's 408 is an answer
+            record_try(attempt, latency_ms, f"HTTP {response.status_code}")
         try:
             body: Any = response.json()
         except ValueError:

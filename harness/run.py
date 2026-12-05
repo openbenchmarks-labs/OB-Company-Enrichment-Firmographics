@@ -113,14 +113,23 @@ def cmd_grade(tasks_path: Path, run_dir: Path, setup_names: list[str] | None, wo
     setups = setup_names or sorted(p.stem for p in run_dir.glob("*.jsonl"))
     specs = registry.setups()
     jobs = []
+    unasked = []
     for setup in setups:
-        # A resumed run appends; the last answer for a company is the one that counts. A company with no answer or an
-        # error is graded wrong, as on the board; `run` asks again for it.
+        # A resumed run appends; the last answer for a company is the one that counts. A company with no answer or a
+        # vendor error is graded wrong. Our own failure is not the vendor's answer, and grading the rest would rank this
+        # setup on fewer companies than the others, so the setup is not graded until `run` asks those companies again.
         answers = {a["domain"]: a for a in runner.load_rows(runner.answers_path(run_dir, setup))}
+        ours = [company.domain for _, company, _ in tasks if answers.get(company.domain, {}).get("error_class") == "ours"]
+        if ours:
+            unasked.append(f"{setup} ({len(ours)} of {len(tasks)})")
+            continue
         missing = [company.domain for _, company, _ in tasks if answers.get(company.domain, {}).get("status") in (None, "error")]
         if missing:
             print(f"{setup}: no answer for {len(missing)} of {len(tasks)} companies (missing or error), graded wrong; run it again to fill them")
         jobs += [(setup, row, company, truth, answers.get(company.domain, {})) for row, company, truth in tasks]
+    if unasked:
+        print(f"not graded, our own failures left companies unasked: {', '.join(unasked)}; run that setup again first")
+        return 1
 
     def grade(job: tuple) -> dict[str, Any]:
         setup, row, company, truth, answer = job
