@@ -1,7 +1,9 @@
 """CompanyEnrich: one enrichment call per domain.
 
 The size band is `reported_employees`, "the employee count range reported by external data providers" in the V1 API
-reference, and falls back to `employees`, CompanyEnrich's own estimate, when no reported range is given.
+reference, and falls back to `employees`, CompanyEnrich's own estimate, when no reported range is given. The industry is
+`reported_industry`, the LinkedIn industry CompanyEnrich reports, and falls back to `industry`, its own sector, when no
+reported industry is given.
 """
 from __future__ import annotations
 
@@ -37,8 +39,10 @@ def parse(body: dict[str, Any]) -> CompanyRecord:
     country = _object(location.get("country"))
     city = _object(location.get("city"))
     low, high = EMPLOYEE_RANGES.get(str(body.get("reported_employees") or body.get("employees")), (None, None))
-    # CompanyEnrich names its primary industry in `industry`; the `industries` list is not ordered by it.
-    primary = [str(body["industry"])] if body.get("industry") else []
+    # The answer's industry is the reported (LinkedIn) one, else CompanyEnrich's own sector; the `industries` list is not
+    # ordered by either, so both lead the list.
+    primary = [str(value) for value in (body.get("reported_industry"), body.get("industry")) if value]
+    primary = list(dict.fromkeys(primary))
     industries = primary + [str(value) for value in as_list(body.get("industries")) if value and str(value) not in primary]
     return CompanyRecord(
         legal_name=body.get("name"),
