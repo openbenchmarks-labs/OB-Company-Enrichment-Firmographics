@@ -171,6 +171,50 @@ def cmd_run(tasks_path: Path, setup_names: list[str] | None, out: Path, execute:
     return 0
 
 
+def _reread(tool: str, raw: Any, domain: str) -> dict[str, Any] | None:
+    """The fields an adapter reads from a saved reply, or None when the reply holds no answer."""
+    from .adapters import company_enrich, people_data_labs, zoominfo
+    from .web_research import company_record, has_scored_value, parse_exa_v2_response
+
+    if tool == "exa":
+        value = parse_exa_v2_response(raw["response"], input_domain=domain)
+        return {**company_record(value).fields(), "sources": value["sources"]} if has_scored_value(value) else None
+    if tool in ("people-data-labs", "company-enrich"):
+        parse = people_data_labs.parse if tool == "people-data-labs" else company_enrich.parse
+        return parse(raw).fields() if isinstance(raw, dict) and raw.get("id") else None
+    if tool == "zoominfo":
+        data = raw.get("data") if isinstance(raw, dict) else None
+        return zoominfo.parse(data).fields() if isinstance(data, dict) and data and raw.get("success") else None
+    raise ValueError(f"cannot re-read {tool} replies")
+
+
+def cmd_reread(run_dir: Path, setup_names: list[str]) -> int:
+    from . import registry
+    from .models import FIELDS as ANSWER_FIELDS
+
+    specs = registry.setups()
+    for setup in setup_names:
+        path = runner.answers_path(run_dir, setup)
+        rows = runner.load_rows(path)
+        # A resumed run appends and the raw folder keeps only the last reply, so only a company's last answer is re-read.
+        last = {row["domain"]: i for i, row in enumerate(rows)}
+        changed = 0
+        for domain, i in last.items():
+            raw_path = run_dir / "raw" / setup / f"{domain}.json"
+            if rows[i].get("status") not in ("ok", "not_found") or not raw_path.exists():
+                continue
+            fields = _reread(specs[setup].tool, json.loads(raw_path.read_text()), domain)
+            row = {k: v for k, v in rows[i].items() if k != "extra"}
+            row.update({f: (fields or {}).get(f) for f in ANSWER_FIELDS}, status="ok" if fields else "not_found")
+            extra = {k: v for k, v in (fields or {}).items() if k not in ANSWER_FIELDS}
+            row.update({"extra": extra} if extra else {})
+            changed += row != rows[i]
+            rows[i] = row
+        path.write_text("".join(json.dumps(row, default=str) + "\n" for row in rows))
+        print(f"{setup}: {changed} of {len(last)} answers changed")
+    return 0
+
+
 def main() -> int:
     parser = argparse.ArgumentParser(description="Company Enrichment benchmark CLI")
     sub = parser.add_subparsers(dest="cmd", required=True)
@@ -189,6 +233,10 @@ def main() -> int:
     p_grade.add_argument("--setups", help="Comma-separated setup names (default: every setup in the run folder)")
     p_grade.add_argument("--workers", type=int, default=8, help="Companies graded at once (model judge calls)")
     sub.add_parser("list-tools", help="List configured tools and setups")
+    p_reread = sub.add_parser("reread", help="Read a run's saved replies again with this checkout's parsers (no calls)")
+    p_reread.add_argument("--run", type=Path, required=True, help="Run folder; its answers are rewritten in place")
+    p_reread.add_argument("--setups", required=True,
+                          help="Comma-separated setups: exa-research-v2, people-data-labs, company-enrich or zoominfo")
     args = parser.parse_args()
     if args.cmd == "selftest":
         return cmd_selftest(args.tasks)
@@ -201,6 +249,8 @@ def main() -> int:
     if args.cmd == "grade":
         names = [s.strip() for s in args.setups.split(",") if s.strip()] if args.setups else None
         return cmd_grade(args.tasks, args.run, names, args.workers)
+    if args.cmd == "reread":
+        return cmd_reread(args.run, [s.strip() for s in args.setups.split(",") if s.strip()])
     if args.cmd == "list-tools":
         for tool, setups in load_tools().items():
             print(f"{tool}: {', '.join(setups)}")
