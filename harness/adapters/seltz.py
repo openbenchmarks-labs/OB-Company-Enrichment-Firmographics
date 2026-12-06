@@ -1,7 +1,8 @@
 """Seltz, in two forms.
 
 Answer (seltz-companies): one Answer request with a JSON-schema answer, scoped by the setup's `scope`.
-Search (seltz-search-web): one Search request at the setup's `scope`. Its results mix web pages with company profiles
+Search (seltz-search-web, seltz-search-companies): one Search request at the setup's `scope`. seltz-search-companies
+sends "<name> <domain>" instead of the shared query (`query: name_domain`), the short form Seltz asked for. Its results mix web pages with company profiles
 (`properties.company`, from the company's LinkedIn page). When a profile names the input's website, its fields are the
 answer as Seltz gives them; a field the profile lacks stays empty. When none does, a model reads the results, as for
 Nimble's search setups.
@@ -9,12 +10,11 @@ Nimble's search setups.
 from __future__ import annotations
 
 import json
-import time
 from typing import Any
 
 from harness import http_client
 from harness.models import Answer, Company
-from harness.tool_base import Adapter
+from harness.tool_base import Adapter, OurFailure, failure_class
 from harness.adapters.nimble import search_query
 from harness.company import normalize_domain
 from harness.web_research import (
@@ -139,16 +139,21 @@ def search_hits(documents: list[Any], max_results: int) -> list[dict[str, str]]:
 
 class SeltzSearch(Adapter):
     def request_body(self, company: Company) -> dict[str, Any]:
-        return {"query": search_query(company), "scope": self.settings["scope"], "max_results": int(self.settings.get("max_results", 10))}
+        return {"query": self.query(company), "scope": self.settings["scope"], "max_results": int(self.settings.get("max_results", 10))}
+
+    def query(self, company: Company) -> str:
+        """The shared search query, or with `query: name_domain` the short "<name> <domain>" form Seltz asked for."""
+        if self.settings.get("query") == "name_domain":
+            return f"{company.name} {company.domain}" if company.name else company.domain
+        return search_query(company)
 
     def lookup(self, company: Company) -> Answer:
-        started = time.perf_counter()
         request_body = self.request_body(company)
         headers = {"x-api-key": self.key("SELTZ_API_KEY"), "Content-Type": "application/json"}
         response = http_client.request_json("POST", SEARCH_URL, headers=headers, json=request_body, timeout=SEARCH_TIMEOUT)
         body = response.body
         raw: dict[str, Any] = {"request": request_body, "response": body, "search_latency_ms": response.latency_ms}
-        status, value, error = "not_found", None, None
+        status, value, error, error_class = "not_found", None, None, None
         try:
             documents = body.get("documents") if isinstance(body, dict) else None
             if not isinstance(documents, list):
@@ -161,15 +166,19 @@ class SeltzSearch(Adapter):
                 hits = search_hits(documents, request_body["max_results"])
                 raw["answered_from"], raw["search_evidence"] = "extraction", hits
                 if hits:
-                    value, raw["extraction"] = extract_from_results(company.name, company.domain, hits,
-                                                                    self.settings.get("extractor") or {})
+                    try:
+                        value, raw["extraction"] = extract_from_results(company.name, company.domain, hits,
+                                                                        self.settings.get("extractor") or {})
+                    except Exception as exc:
+                        raise OurFailure(f"our extraction model: {type(exc).__name__}: {exc}") from exc
             status = "ok" if value and has_scored_value(value) else "not_found"
         except Exception as exc:
-            status, error = "error", f"{type(exc).__name__}: {exc}"
+            status, error, error_class = "error", f"{type(exc).__name__}: {exc}", failure_class(exc)
         fields = {**company_record(value).fields(), "sources": value["sources"]} if status == "ok" and value else {}
+        # Latency is Seltz's search only; the extraction model's time is ours and stays in raw["extraction"].
         return self.answer(
-            company, status, fields, latency_ms=round((time.perf_counter() - started) * 1000),
-            cost_units=1, cost_unit=SEARCH_COST_UNIT, error=error, raw=raw,
+            company, status, fields, latency_ms=response.latency_ms,
+            cost_units=1, cost_unit=SEARCH_COST_UNIT, error=error, error_class=error_class, raw=raw,
         )
 
 

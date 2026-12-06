@@ -31,8 +31,13 @@ def parse(data: dict[str, Any]) -> CompanyRecord:
     employee_range = str(data.get("employeeRange") or "").replace(",", "")
     numbers = [int(value) for value in re.findall(r"\d+", employee_range)]
     lowered = employee_range.lower()
+    count = _int(data.get("employeeCount"))
+    # The exact count we ask for is the answer when ZoomInfo has one, as Apollo's is; its size ranges (20-50, 50-100, ...)
+    # never line up with LinkedIn's size bands below 500.
+    if count and count > 0:
+        minimum, maximum = count, count
     # ZoomInfo's top bucket is "Over 10,000": an open range above 10,000, not the exact count 10,000.
-    if numbers and ("over" in lowered or "more than" in lowered):
+    elif numbers and ("over" in lowered or "more than" in lowered):
         minimum, maximum = numbers[0] + 1, None
     elif numbers and "+" in employee_range:
         minimum, maximum = numbers[0], None

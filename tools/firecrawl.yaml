@@ -1,0 +1,17 @@
+tool: firecrawl
+name: Firecrawl
+env:
+- FIRECRAWL_API_KEY
+setups:
+  firecrawl-agent:
+    class: main
+    endpoint: POST https://api.firecrawl.dev/v2/agent
+    settings:
+      model: spark-2
+      max_credits: 1500
+      max_workers: 4
+    pricing:
+      usd: 0.00083
+      unit: credit
+      source: https://www.firecrawl.dev/pricing
+      note: Credits per run vary (creditsUsed in each answer; median 38 on the funding benchmark). $0.00083 per credit is the Standard plan, $83 per month for 100,000 credits.
