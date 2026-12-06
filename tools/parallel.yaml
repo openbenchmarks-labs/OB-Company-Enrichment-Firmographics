@@ -14,3 +14,14 @@ setups:
       usd: 0.025
       unit: run
       source: https://docs.parallel.ai/getting-started/pricing
+  parallel-task-pro:
+    class: main
+    endpoint: POST https://api.parallel.ai/v1/tasks/runs
+    settings:
+      processor: pro
+      output_schema: enrichment
+      max_workers: 8
+    pricing:
+      usd: 0.1
+      unit: run
+      source: https://docs.parallel.ai/getting-started/pricing

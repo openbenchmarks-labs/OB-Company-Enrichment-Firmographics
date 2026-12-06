@@ -1,4 +1,8 @@
-"""CompanyEnrich: one enrichment call per domain."""
+"""CompanyEnrich: one enrichment call per domain.
+
+The size band is `reported_employees`, "the employee count range reported by external data providers" in the V1 API
+reference, and falls back to `employees`, CompanyEnrich's own estimate, when no reported range is given.
+"""
 from __future__ import annotations
 
 from typing import Any
@@ -32,10 +36,10 @@ def parse(body: dict[str, Any]) -> CompanyRecord:
     location = _object(body.get("location"))
     country = _object(location.get("country"))
     city = _object(location.get("city"))
-    low, high = EMPLOYEE_RANGES.get(str(body.get("employees")), (None, None))
-    industries = [str(value) for value in as_list(body.get("industries")) if value]
-    if body.get("industry") and body["industry"] not in industries:
-        industries.insert(0, str(body["industry"]))
+    low, high = EMPLOYEE_RANGES.get(str(body.get("reported_employees") or body.get("employees")), (None, None))
+    # CompanyEnrich names its primary industry in `industry`; the `industries` list is not ordered by it.
+    primary = [str(body["industry"])] if body.get("industry") else []
+    industries = primary + [str(value) for value in as_list(body.get("industries")) if value and str(value) not in primary]
     return CompanyRecord(
         legal_name=body.get("name"),
         primary_domain=body.get("domain") or body.get("website"),
@@ -57,13 +61,14 @@ class CompanyEnrich(Adapter):
         try:
             response = http_client.request_json("GET", URL, headers=headers, params=params, timeout=TIMEOUT)
         except http_client.HTTPError as error:
+            # "Lookups that return no data are not charged" (companyenrich.com/pricing FAQ).
             if error.status == 404:
-                return self.answer(company, "not_found", latency_ms=error.response.latency_ms, cost_units=1.0,
+                return self.answer(company, "not_found", latency_ms=error.response.latency_ms, cost_units=0.0,
                                    cost_unit=COST_UNIT, raw={"status": 404, "body": error.response.body})
             raise
         body = response.body
         if not isinstance(body, dict) or not body.get("id"):
-            return self.answer(company, "not_found", latency_ms=response.latency_ms, cost_units=1.0,
+            return self.answer(company, "not_found", latency_ms=response.latency_ms, cost_units=0.0,
                                cost_unit=COST_UNIT, raw=body)
         return self.answer(company, "ok", parse(body).fields(), latency_ms=response.latency_ms, cost_units=1.0,
                            cost_unit=COST_UNIT, raw=body)

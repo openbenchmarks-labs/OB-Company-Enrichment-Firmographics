@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import subprocess
 from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timezone
 from pathlib import Path
@@ -28,6 +29,16 @@ def load_tools() -> dict[str, dict[str, Any]]:
         doc = yaml.safe_load(p.read_text()) or {}
         tools[doc.get("tool", p.stem)] = doc.get("setups") or {}
     return tools
+
+
+def harness_version() -> dict[str, Any]:
+    """The code an answer was produced with, saved on every answer so runs of different code are never compared as
+    one."""
+    def git(*args: str) -> str | None:
+        done = subprocess.run(["git", "-C", str(ROOT), *args], capture_output=True, text=True)
+        return done.stdout.strip() if done.returncode == 0 else None
+    status = git("status", "--porcelain")
+    return {"commit": git("rev-parse", "HEAD"), "dirty": None if status is None else bool(status)}
 
 
 def cmd_selftest(tasks_path: Path) -> int:
@@ -72,7 +83,7 @@ def _graded_run(setup: str, spec: dict[str, Any], case_slug: str, answer: dict[s
                     "detail": {"attribute_count": len(FIELDS)}})
     for f in scored:
         rationale = getattr(verdicts[f], "rationale", None)
-        model = CONFIG["judge"]["fields"][f].get("model") or {}
+        model = CONFIG["judge"]["fields"].get(f, {}).get("model") or {}
         detail = ({"judge_method": "model", "judge_model": model.get("name"), "judge_reasoning_effort": model.get("effort"),
                    "rationale": rationale} if rationale is not None else {"judge_method": "code", "rationale": None})
         metrics.append({"metric_name": f"reference_correct_{GRADED_NAMES[f]}", "metric_value": int(verdicts[f] == "correct"),
@@ -85,6 +96,7 @@ def _graded_run(setup: str, spec: dict[str, Any], case_slug: str, answer: dict[s
         "provider_slug": setup, "provider_name": setup, "case_slug": case_slug, "status": answer.get("status"),
         "latency_ms": answer.get("latency_ms"), "normalized": normalized, "cost_units": answer.get("cost_units"),
         "cost_unit": answer.get("cost_unit"), "error": answer.get("error"), "queried_at": answer.get("queried_at"),
+        "harness": answer.get("harness"),
         "audit": {"request": {"endpoint": spec.get("endpoint"), "settings": spec.get("settings")}, "raw_response": raw},
         "metrics": metrics,
     }
@@ -101,14 +113,23 @@ def cmd_grade(tasks_path: Path, run_dir: Path, setup_names: list[str] | None, wo
     setups = setup_names or sorted(p.stem for p in run_dir.glob("*.jsonl"))
     specs = registry.setups()
     jobs = []
+    unasked = []
     for setup in setups:
-        # A resumed run appends; the last answer for a company is the one that counts. A company with no answer or an
-        # error is graded wrong, as on the board; `run` asks again for it.
+        # A resumed run appends; the last answer for a company is the one that counts. A company with no answer or a
+        # vendor error is graded wrong. Our own failure is not the vendor's answer, and grading the rest would rank this
+        # setup on fewer companies than the others, so the setup is not graded until `run` asks those companies again.
         answers = {a["domain"]: a for a in runner.load_rows(runner.answers_path(run_dir, setup))}
+        ours = [company.domain for _, company, _ in tasks if answers.get(company.domain, {}).get("error_class") == "ours"]
+        if ours:
+            unasked.append(f"{setup} ({len(ours)} of {len(tasks)})")
+            continue
         missing = [company.domain for _, company, _ in tasks if answers.get(company.domain, {}).get("status") in (None, "error")]
         if missing:
             print(f"{setup}: no answer for {len(missing)} of {len(tasks)} companies (missing or error), graded wrong; run it again to fill them")
         jobs += [(setup, row, company, truth, answers.get(company.domain, {})) for row, company, truth in tasks]
+    if unasked:
+        print(f"not graded, our own failures left companies unasked: {', '.join(unasked)}; run that setup again first")
+        return 1
 
     def grade(job: tuple) -> dict[str, Any]:
         setup, row, company, truth, answer = job
@@ -164,10 +185,55 @@ def cmd_run(tasks_path: Path, setup_names: list[str] | None, out: Path, execute:
     if blocked:
         print(f"\nNot running: missing credentials for {', '.join(blocked)}")
         return 1
+    version = harness_version()
     for adapter in adapters:
-        counts = runner.run_setup(adapter, companies, out, workers)
+        counts = runner.run_setup(adapter, companies, out, workers, version)
         print(f"{adapter.setup}: {counts}", flush=True)
     print(f"\nAnswers are in {out}/<setup>.jsonl. Grade them with: python -m harness.run grade --tasks {tasks_path} --run {out}")
+    return 0
+
+
+def _reread(tool: str, raw: Any, domain: str) -> dict[str, Any] | None:
+    """The fields an adapter reads from a saved reply, or None when the reply holds no answer."""
+    from .adapters import company_enrich, people_data_labs, zoominfo
+    from .web_research import company_record, has_scored_value, parse_exa_v2_response
+
+    if tool == "exa":
+        value = parse_exa_v2_response(raw["response"], input_domain=domain)
+        return {**company_record(value).fields(), "sources": value["sources"]} if has_scored_value(value) else None
+    if tool in ("people-data-labs", "company-enrich"):
+        parse = people_data_labs.parse if tool == "people-data-labs" else company_enrich.parse
+        return parse(raw).fields() if isinstance(raw, dict) and raw.get("id") else None
+    if tool == "zoominfo":
+        data = raw.get("data") if isinstance(raw, dict) else None
+        return zoominfo.parse(data).fields() if isinstance(data, dict) and data and raw.get("success") else None
+    raise ValueError(f"cannot re-read {tool} replies")
+
+
+def cmd_reread(run_dir: Path, setup_names: list[str]) -> int:
+    from . import registry
+    from .models import FIELDS as ANSWER_FIELDS
+
+    specs = registry.setups()
+    for setup in setup_names:
+        path = runner.answers_path(run_dir, setup)
+        rows = runner.load_rows(path)
+        # A resumed run appends and the raw folder keeps only the last reply, so only a company's last answer is re-read.
+        last = {row["domain"]: i for i, row in enumerate(rows)}
+        changed = 0
+        for domain, i in last.items():
+            raw_path = run_dir / "raw" / setup / f"{domain}.json"
+            if rows[i].get("status") not in ("ok", "not_found") or not raw_path.exists():
+                continue
+            fields = _reread(specs[setup].tool, json.loads(raw_path.read_text()), domain)
+            row = {k: v for k, v in rows[i].items() if k != "extra"}
+            row.update({f: (fields or {}).get(f) for f in ANSWER_FIELDS}, status="ok" if fields else "not_found")
+            extra = {k: v for k, v in (fields or {}).items() if k not in ANSWER_FIELDS}
+            row.update({"extra": extra} if extra else {})
+            changed += row != rows[i]
+            rows[i] = row
+        path.write_text("".join(json.dumps(row, default=str) + "\n" for row in rows))
+        print(f"{setup}: {changed} of {len(last)} answers changed")
     return 0
 
 
@@ -189,6 +255,10 @@ def main() -> int:
     p_grade.add_argument("--setups", help="Comma-separated setup names (default: every setup in the run folder)")
     p_grade.add_argument("--workers", type=int, default=8, help="Companies graded at once (model judge calls)")
     sub.add_parser("list-tools", help="List configured tools and setups")
+    p_reread = sub.add_parser("reread", help="Read a run's saved replies again with this checkout's parsers (no calls)")
+    p_reread.add_argument("--run", type=Path, required=True, help="Run folder; its answers are rewritten in place")
+    p_reread.add_argument("--setups", required=True,
+                          help="Comma-separated setups: exa-research-v2, people-data-labs, company-enrich or zoominfo")
     args = parser.parse_args()
     if args.cmd == "selftest":
         return cmd_selftest(args.tasks)
@@ -201,6 +271,8 @@ def main() -> int:
     if args.cmd == "grade":
         names = [s.strip() for s in args.setups.split(",") if s.strip()] if args.setups else None
         return cmd_grade(args.tasks, args.run, names, args.workers)
+    if args.cmd == "reread":
+        return cmd_reread(args.run, [s.strip() for s in args.setups.split(",") if s.strip()])
     if args.cmd == "list-tools":
         for tool, setups in load_tools().items():
             print(f"{tool}: {', '.join(setups)}")

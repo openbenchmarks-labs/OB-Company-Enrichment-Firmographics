@@ -5,12 +5,10 @@ env:
 setups:
   apollo:
     class: main
-    endpoint: POST https://api.apollo.io/api/v1/mixed_companies/search, then GET https://api.apollo.io/api/v1/organizations/<id>
+    endpoint: GET https://api.apollo.io/api/v1/organizations/enrich
     settings:
-      search:
-        q_organization_domains_list:
-        - <domain>
-        per_page: 1
+      params:
+        domain: <domain>
       max_workers: 1
     pricing:
       usd: 0.0196
