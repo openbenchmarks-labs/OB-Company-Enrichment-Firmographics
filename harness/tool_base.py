@@ -6,7 +6,26 @@ from abc import ABC, abstractmethod
 from typing import Any
 
 from . import llm
+from .http_client import HTTPError, our_dns
 from .models import Answer, Company
+
+# Refusals of our account: key refused (401, 403), out of credit (402), or our rate still over the limit after the
+# retries (429). Each is about our key, plan or pacing, not the vendor's answer.
+OUR_ACCOUNT = (401, 402, 403, 429)
+
+
+class OurFailure(RuntimeError):
+    """A failure on our side that is not an HTTP refusal: a missing key, our extraction model, our rate limit
+    outlasting the deadline."""
+
+
+def failure_class(error: Exception) -> str:
+    """Classify a failure: "ours" when our account was refused, our resolver failed or our own code failed; "vendor"
+    for any other, including a reply the vendor's product could not make readable (adapters raise ValueError)."""
+    if isinstance(error, HTTPError):
+        return "ours" if error.status in OUR_ACCOUNT else "vendor"
+    ours = our_dns(error) or isinstance(error, (OurFailure, KeyError, TypeError, AttributeError, IndexError))
+    return "ours" if ours else "vendor"
 
 
 class Adapter(ABC):
@@ -31,7 +50,7 @@ class Adapter(ABC):
     def key(self, name: str) -> str:
         value = os.getenv(name)
         if not value:
-            raise RuntimeError(f"{self.setup}: {name} is not set")
+            raise OurFailure(f"{self.setup}: {name} is not set")
         return value
 
     def answer(self, company: Company, status: str, fields: dict[str, Any] | None = None, **kwargs: Any) -> Answer:

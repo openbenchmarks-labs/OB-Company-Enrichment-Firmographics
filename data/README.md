@@ -2,11 +2,11 @@
 
 This folder holds a 4-company public sample (`sample.jsonl`) for offline verification (`selftest`) and schema reference.
 
-## Public vs. held-out evaluation sets
+## Public vs. private evaluation sets
 
 - **Public split:** 10 companies published on Hugging Face at [`openbenchmarks/OB-Company-Enrichment-Firmographics`](https://huggingface.co/datasets/openbenchmarks/OB-Company-Enrichment-Firmographics).
 - **Public sample (`sample.jsonl`):** 4 well-known companies (`stripe.com`, `figma.com`, `vercel.com`, `linear.app`) used to verify the CLI and grader without API keys.
-- **Held-out split (private):** The evaluation cohort used for the published leaderboard stays private so providers cannot train on it.
+- **Private split:** The evaluation cohort used for the published leaderboard stays private so providers cannot train on it.
 
 `--tasks` takes a Hugging Face dataset file as published, or a file in the flat schema below.
 
