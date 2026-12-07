@@ -27,11 +27,15 @@ def _location(attributes: dict[str, Any]) -> tuple[str | None, str | None]:
     locations = [v for v in as_list(attributes.get("location_data")) if isinstance(v, dict)]
     social = [v for v in as_list(attributes.get("social_location_data")) if isinstance(v, dict)]
     headquarters = [v for v in locations if v.get("category") == "headquarters"]
-    hint = _fold(attributes.get("social_headquarters"))
+    # "Washington" names "WASHINGTON DC", but "York" must not name "New York, NY":
+    # the city has to start one comma-separated part of social_headquarters.
+    hint_parts = [part.strip() for part in _fold(attributes.get("social_headquarters")).split(",")]
+
+    def named(city: str) -> bool:
+        return bool(city) and any(part == city or part.startswith(city + " ") for part in hint_parts)
 
     def rank(entry: dict[str, Any]) -> tuple[bool, bool]:
-        city = _fold(entry.get("city"))
-        return entry.get("fuzzy_match") is True, not (city and city in hint)
+        return entry.get("fuzzy_match") is True, not named(_fold(entry.get("city")))
 
     chosen = min(headquarters, key=rank) if headquarters else first_dict(locations)
     if not chosen:
