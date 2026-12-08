@@ -33,7 +33,7 @@ RUNS_URL = "https://sdk.nimbleway.com/v2/agents/runs"
 AGENT_URL = "https://sdk.nimbleway.com/v2/agents/{agent_id}/runs/{run_id}"
 SEARCH_TIMEOUT = 60
 RUN_TIMEOUT_S = 1800
-POLL_INTERVAL_S = 10
+POLL_INTERVAL_S = 1
 MAX_REQUEST_ATTEMPTS = 7
 
 
@@ -252,7 +252,7 @@ class NimbleAgents(Adapter):
         headers = {"Authorization": f"Bearer {self.key('NIMBLE_API_KEY')}", "Content-Type": "application/json"}
         body = self.request_body(company)
         raw: dict[str, Any] = {"request": body, "polls": [], "retries": []}
-        value, status, error, error_class, accepted, vendor_ms = None, "error", None, None, False, None
+        value, status, error, error_class, accepted, finished = None, "error", None, None, False, None
         try:
             deadline = started + RUN_TIMEOUT_S
             create = request_with_backoff("POST", RUNS_URL, headers=headers, json=body, timeout=60,
@@ -273,9 +273,10 @@ class NimbleAgents(Adapter):
                 raise RuntimeError(f"Nimble agent run {state['status']}: {state.get('error') or state.get('error_message') or ''}")
             result = request_with_backoff("GET", url + "/result", headers=headers, timeout=60,
                                           deadline=time.monotonic() + 600, retries=raw["retries"])
+            finished = time.monotonic()
             run_ms = http_client.between_ms(state.get("created_at"), state.get("completed_at"))
             if run_ms is not None:
-                vendor_ms = create.latency_ms + run_ms + result.latency_ms
+                raw["vendor_run_ms"] = round(run_ms)
             raw["response"] = result.body
             value = parse_agent_result(result.body)
             raw["sources"] = value["sources"]
@@ -283,11 +284,11 @@ class NimbleAgents(Adapter):
         except Exception as exc:
             error, error_class = f"{type(exc).__name__}: {exc}", failure_class(exc)
         fields = {**company_record(value).fields(), "sources": value["sources"]} if status == "ok" and value else {}
-        # A finished run is timed as our create request, Nimble's own run time (created_at to completed_at) and the
-        # result request, so neither the wait between our status checks nor a retry's backoff is counted. A run that
-        # did not finish keeps our own clock.
-        latency_ms = (vendor_ms if vendor_ms is not None else
-                      (time.monotonic() - started) * 1000 - (http_client.connect_ms() - connect_before))
+        # Our own clock, as for every agent setup: from the create request to the result in hand, less our connection
+        # setup. Status is checked every second, so a run can read up to 1 s long. Nimble's own run time
+        # (created_at to completed_at) is kept in raw["vendor_run_ms"] for reference.
+        latency_ms = ((finished if finished is not None else time.monotonic()) - started) * 1000 \
+            - (http_client.connect_ms() - connect_before)
         return self.answer(
             company, status, fields, latency_ms=round(latency_ms),
             cost_units=1 if accepted else None, cost_unit="nimble_agent_run", error=error, error_class=error_class,
