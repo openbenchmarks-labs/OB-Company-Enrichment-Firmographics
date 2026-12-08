@@ -246,7 +246,7 @@ def _in_band(value: int, band: tuple[int, int | None], open_band: bool) -> bool:
 def grade_employee_band(truth: Any, pred: Any, truth_count: Any = None) -> str:
     """The same band (a lower bound of 1 read as 2); else an exact count, or a range whose both ends lie, inside the
     key's band; else the key's exact count inside the answer's band; else two exact counts within 5%; else bounds each
-    within 1. An open band "10001+" holds any count of at least 10,001. The key's
+    within 1. An open band "10001+" holds any count of at least 10,001, and an open answer starting at or above it. The key's
     exact count is `truth_count` when the set gives one (LinkedIn's member count beside its size band)."""
     t_band, p_band = _parse_band(truth), _parse_band(pred)
     if t_band is None:
@@ -262,6 +262,10 @@ def grade_employee_band(truth: Any, pred: Any, truth_count: Any = None) -> str:
         return "correct"
     # A narrower range inside the key's band ("2400-2500" for "1001-5000") claims no more than the band itself.
     if p_exact is None and p_band[1] is not None and all(_in_band(end, t_band, open_band) for end in p_band):
+        return "correct"
+    # An open answer at or above an open key band ("23001+" for "10001+", the top LinkedIn band) claims no more than
+    # the band itself.
+    if open_band and t_band[1] is None and p_band[1] is None and p_band[0] >= t_band[0]:
         return "correct"
     if t_exact is not None and _in_band(t_exact, p_band, True):
         return "correct"
