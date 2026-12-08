@@ -10,7 +10,7 @@ from typing import Any
 from urllib.parse import urlparse
 
 from . import llm
-from .company import CompanyRecord
+from .company import CompanyRecord, normalize_domain
 
 OUTPUT_SCHEMA: dict[str, Any] = {
     "type": "object",
@@ -195,6 +195,72 @@ def company_record(value: dict[str, Any]) -> CompanyRecord:
 
 def has_scored_value(value: dict[str, Any]) -> bool:
     return any(value.get(field) not in (None, "", []) for field in SCORING_FIELDS)
+
+
+# Scored fields a vendor's company profile can lack, each with the keys filled together: a headcount range is one
+# answer. A headquarters lacks its city or its country, and the part it has must agree with the extracted one.
+GAP_FIELDS = {
+    "hq": ("hq_city", "hq_country"),
+    "founded_year": ("founded_year",),
+    "industry": ("industry", "industries"),
+    "employee_band": ("headcount_min", "headcount_max"),
+    "linkedin_url": ("linkedin_url",),
+}
+
+
+def _empty(value: Any) -> bool:
+    return value in (None, "", [])
+
+
+def profile_gaps(value: dict[str, Any]) -> list[str]:
+    """The scored fields a profile answer (a vendor's company record among search results) lacks."""
+    return [field for field, keys in GAP_FIELDS.items()
+            if any(_empty(value.get(key)) for key in (keys if field == "hq" else keys[:1]))]
+
+
+def _same(a: Any, b: Any) -> bool:
+    return str(a or "").strip().casefold() == str(b or "").strip().casefold()
+
+
+def fill_gaps(profile: dict[str, Any], extracted: dict[str, Any]) -> dict[str, Any]:
+    """The profile answer with the fields it lacks taken from the extraction model's answer. The profile's own values
+    always stay; a headquarters part is taken only when the part the profile has agrees with the extracted one."""
+    value = dict(profile)
+    for field in profile_gaps(profile):
+        keys = GAP_FIELDS[field]
+        if _empty(extracted.get(keys[0])):
+            continue
+        if field == "hq" and any(not _empty(profile.get(key)) and not _same(profile.get(key), extracted.get(key))
+                                 for key in keys):
+            continue
+        value.update({key: extracted.get(key) for key in keys if _empty(profile.get(key)) or field != "hq"})
+    if value != profile:
+        value["sources"] = list(dict.fromkeys([*profile.get("sources", []), *extracted.get("sources", [])]))
+    return value
+
+
+# Fields the company's own website overrides on a profile: facts the site states. Industry and headcount stay the
+# profile's (LinkedIn's label and band), and so does the LinkedIn URL (the profile is that page).
+SITE_FIELDS = {"hq": ("hq_city", "hq_country"), "founded_year": ("founded_year",)}
+
+
+def site_hits(hits: list[dict[str, str]], company_domain: str) -> list[dict[str, str]]:
+    """The results on the company's own website (its domain or a subdomain)."""
+    domain = normalize_domain(company_domain) or ""
+    return [hit for hit in hits if domain and (
+        (host := normalize_domain(hit["url"]) or "") == domain or host.endswith("." + domain))]
+
+
+def site_overrides(profile: dict[str, Any], site: dict[str, Any]) -> dict[str, Any]:
+    """The profile answer with the headquarters and founding year the company's own website states. A headquarters is
+    taken only whole, city and country together."""
+    value = dict(profile)
+    for keys in SITE_FIELDS.values():
+        if all(not _empty(site.get(key)) for key in keys):
+            value.update({key: site.get(key) for key in keys})
+    if value != profile:
+        value["sources"] = list(dict.fromkeys([*profile.get("sources", []), *site.get("sources", [])]))
+    return value
 
 
 EXTRACT_SYSTEM_PROMPT = (

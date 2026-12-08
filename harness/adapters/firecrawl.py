@@ -20,7 +20,7 @@ COST_UNIT = "firecrawl_credit"
 # A run still unfinished after this long is recorded as an error. The funding benchmark measured a 57 s median and a
 # tail past 180 s, so the cutoff sits far above it.
 DEADLINE_S = 600
-POLL_S = 2
+POLL_S = 1
 
 
 def unwrap(data: Any) -> Any:
@@ -66,8 +66,8 @@ class FirecrawlAgent(Adapter):
             if not response.ok:
                 raise http_client.HTTPError(response, f"{URL}/{job_id}")
             body = response.body
-        # Firecrawl gives no run timestamps, so the time is our own clock less our connection setup. Polls are 2 s
-        # apart, so a run that went async can read up to 2 s long.
+        # Firecrawl gives no run timestamps, so the time is our own clock less our connection setup. Polls are 1 s
+        # apart, so a run that went async can read up to 1 s long.
         latency_ms = round((time.monotonic() - started) * 1000 - (http_client.connect_ms() - connect_before))
         credits = body.get("creditsUsed")
         units = credits if isinstance(credits, (int, float)) else None

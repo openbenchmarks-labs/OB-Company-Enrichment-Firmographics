@@ -1,6 +1,7 @@
 """PredictLeads: the extended company record for a domain, following a redirect to the company it points to."""
 from __future__ import annotations
 
+import unicodedata
 from typing import Any
 from urllib.parse import quote
 
@@ -15,13 +16,36 @@ COST_UNIT = "extended_company_request"
 TIMEOUT = 45
 
 
+def _fold(text: Any) -> str:
+    return "".join(c for c in unicodedata.normalize("NFKD", str(text or "")) if not unicodedata.combining(c)).casefold()
+
+
 def _location(attributes: dict[str, Any]) -> tuple[str | None, str | None]:
+    """PredictLeads can list several headquarters entries. Prefer one that is not a fuzzy
+    match (documented as possibly inaccurate), then the one its social_headquarters names,
+    then the first."""
     locations = [v for v in as_list(attributes.get("location_data")) if isinstance(v, dict)]
-    chosen = next((v for v in locations if v.get("category") == "headquarters"), None) or first_dict(locations)
-    if chosen:
+    social = [v for v in as_list(attributes.get("social_location_data")) if isinstance(v, dict)]
+    headquarters = [v for v in locations if v.get("category") == "headquarters"]
+    # "Washington" names "WASHINGTON DC", but "York" must not name "New York, NY":
+    # the city has to start one comma-separated part of social_headquarters.
+    hint_parts = [part.strip() for part in _fold(attributes.get("social_headquarters")).split(",")]
+
+    def named(city: str) -> bool:
+        return bool(city) and any(part == city or part.startswith(city + " ") for part in hint_parts)
+
+    def rank(entry: dict[str, Any]) -> tuple[bool, bool]:
+        return entry.get("fuzzy_match") is True, not named(_fold(entry.get("city")))
+
+    chosen = min(headquarters, key=rank) if headquarters else first_dict(locations)
+    if not chosen:
+        chosen = first_dict(social)
         return chosen.get("country"), chosen.get("city")
-    social = first_dict(attributes.get("social_location_data"))
-    return social.get("country"), social.get("city")
+    city = chosen.get("city")
+    if not city:
+        # The entry has a country but no city: take the city of a social location in that country.
+        city = next((v.get("city") for v in social if v.get("city") and v.get("country") == chosen.get("country")), None)
+    return chosen.get("country"), city
 
 
 def parse(body: dict[str, Any], record: dict[str, Any]) -> CompanyRecord:
