@@ -99,6 +99,22 @@ def session_for(url: str) -> requests.Session:
     return session
 
 
+def warm(endpoint: str) -> None:
+    """Open the kept-open connection to an endpoint's host without sending a request, so the first timed call does not
+    open it. The connection goes back to the pool, and the setup's own call reuses it."""
+    found = re.search(r"https?://[^/\s]+", endpoint)
+    if found is None:
+        return
+    url = found.group(0)
+    pool = session_for(url).get_adapter(url).poolmanager.connection_from_url(url)
+    conn = pool._get_conn()
+    try:
+        if conn.sock is None:
+            conn.connect()
+    finally:
+        pool._put_conn(conn)
+
+
 TRIES: ContextVar[list[dict[str, Any]] | None] = ContextVar("tries", default=None)
 
 

@@ -35,6 +35,14 @@ The agent setups (Firecrawl agent, Nimble agents, Parallel) start a run and then
 
 ZoomInfo runs through the `gtm` CLI, so its time includes starting the CLI, and one call covers a batch of companies.
 
+## Latency pass
+
+`python -m harness.run latency --tasks <file> --out <folder>` times each setup on its own: one company (or one ZoomInfo batch) at a time, setups one after another. Without `--execute` it prints the plan and stops. Each setup opens its connection to the vendor first, untimed, then runs its companies in order. Answers go to `<folder>/<setup>/<setup>.jsonl`, the same format `run` writes. Pass the same `--out` again to resume.
+
+Each answer has `latency_ms`, as above, and `item_ms`: the wall time of the item's call, divided across the companies it covered. `item_ms` includes the extraction model for Nimble and Seltz.
+
+`--summary-only` rebuilds `latency.md` and `latency.json` from the answers on disk and calls nothing. It gives the median and 90th percentile (nearest rank) of `latency_ms` per setup, and the median `item_ms`. Model turn time is not reported, because none of these setups runs an agent turn of its own.
+
 ## What `grade` writes
 
 `python -m harness.run grade --tasks <file> --run runs/<run>` grades every `<setup>.jsonl` in the folder (or `--setups`) and writes `graded.json`:
