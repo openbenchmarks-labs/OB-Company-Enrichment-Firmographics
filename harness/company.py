@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import dataclasses
+import datetime
 import re
 from typing import Any
 from urllib.parse import urlparse
@@ -12,10 +13,14 @@ def _unique(values: list[str]) -> list[str]:
 
 
 def _year(value: Any) -> int | None:
-    if value in (None, ""):
+    """First standalone four-digit year from 1000 to this year ("est. 1592" -> 1592, "12000 staff" -> None)."""
+    if value in (None, "") or isinstance(value, bool):
         return None
-    match = re.search(r"(?:17|18|19|20)\d{2}", str(value))
-    return int(match.group(0)) if match else None
+    for match in re.finditer(r"(?<!\d)\d{4}(?!\d)", str(value)):
+        year = int(match.group(0))
+        if 1000 <= year <= datetime.date.today().year:
+            return year
+    return None
 
 
 def _clean_int(value: Any) -> int | None:
