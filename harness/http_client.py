@@ -99,6 +99,27 @@ def session_for(url: str) -> requests.Session:
     return session
 
 
+def warm(endpoint: str) -> None:
+    """Open the kept-open connection to an endpoint's host without sending a request, so the first timed call does not
+    open it. The connection goes back to the pool, and the setup's own call reuses it."""
+    found = re.search(r"https?://[^/\s]+", endpoint)
+    if found is None:
+        return
+    url = found.group(0)
+    session = session_for(url)
+    request = requests.Request("GET", url).prepare()
+    # The same pool Session.send picks: its TLS settings (CA bundle, client cert, proxies) key the pool.
+    settings = session.merge_environment_settings(request.url, None, None, None, None)
+    pool = session.get_adapter(url).get_connection_with_tls_context(
+        request, verify=settings["verify"], proxies=settings["proxies"], cert=settings["cert"])
+    conn = pool._get_conn()
+    try:
+        if conn.sock is None:
+            conn.connect()
+    finally:
+        pool._put_conn(conn)
+
+
 TRIES: ContextVar[list[dict[str, Any]] | None] = ContextVar("tries", default=None)
 
 

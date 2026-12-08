@@ -4,6 +4,8 @@ from __future__ import annotations
 
 import argparse
 import json
+import math
+import statistics
 import subprocess
 from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timezone
@@ -237,6 +239,97 @@ def cmd_reread(run_dir: Path, setup_names: list[str]) -> int:
     return 0
 
 
+def _median(values: list[float]) -> float | None:
+    return round(statistics.median(values), 1) if values else None
+
+
+def _p90(values: list[float]) -> float | None:
+    """Nearest rank: the value 90% of the way up the sorted list."""
+    return sorted(values)[math.ceil(0.9 * len(values)) - 1] if values else None
+
+
+def latency_summary(run_dir: Path, setups: list[str]) -> dict[str, Any]:
+    """Per setup, over each company's latest answer: how many finished, the vendor call's median and p90, and the item's
+    median (our clock, for the whole item in the latency pass)."""
+    report: dict[str, Any] = {}
+    for setup in setups:
+        path = runner.answers_path(run_dir / setup, setup)
+        if not path.exists():
+            continue
+        latest = {row["domain"]: row for row in runner.load_rows(path)}
+        rows = list(latest.values())
+        finished = [r for r in rows if r["status"] in ("ok", "not_found")]
+        calls = [r["latency_ms"] for r in finished if r.get("latency_ms") is not None]
+        items = [r["item_ms"] for r in finished if r.get("item_ms") is not None]
+        commits = sorted({(r.get("harness") or {}).get("commit") for r in rows} - {None})
+        report[setup] = {
+            "companies": len(rows), "finished": len(finished), "errors": len(rows) - len(finished),
+            "calls": len(calls), "median_call_ms": _median(calls), "p90_call_ms": _p90(calls),
+            "median_item_ms": _median(items), "commits": commits,
+        }
+    return report
+
+
+def write_latency_report(run_dir: Path, report: dict[str, Any]) -> None:
+    (run_dir / "latency.json").write_text(json.dumps(report, indent=1))
+    cell = {None: "n/a"}
+    rows = [
+        f"| {setup} | {r['companies']} | {r['finished']} | {r['errors']} | {r['calls']} | "
+        f"{cell.get(r['median_call_ms'], r['median_call_ms'])} | {cell.get(r['p90_call_ms'], r['p90_call_ms'])} | "
+        f"{cell.get(r['median_item_ms'], r['median_item_ms'])} | {', '.join(r['commits']) or 'n/a'} |"
+        for setup, r in report.items()
+    ]
+    text = "\n".join([
+        "# Latency pass", "",
+        "| setup | companies | finished | errors | calls | median call ms | p90 call ms | median item ms | commit |",
+        "|---|---|---|---|---|---|---|---|---|",
+        *rows, "",
+        "Medians and p90 are over each company's latest answer. A call is a finished answer (ok or not_found); its latency is "
+        "the vendor's call without our connection setup. The item is our clock for the whole company or batch, after the "
+        "warm-up and the pacer. Model turn time is not reported: none of these setups makes an agent turn. Nimble and Seltz "
+        "extraction-model time is inside the item, not the call. Compare only rows with the same commit.", "",
+    ])
+    (run_dir / "latency.md").write_text(text)
+    print(f"Wrote {run_dir}/latency.md and latency.json")
+
+
+def cmd_latency(tasks_path: Path, setup_names: list[str] | None, ids: set[str] | None, limit: int, run_dir: Path,
+                execute: bool, summary_only: bool) -> int:
+    from dotenv import load_dotenv
+
+    from . import registry
+
+    load_dotenv(ROOT / ".env")
+    if summary_only:
+        names = setup_names or sorted(p.name for p in run_dir.iterdir() if (p / f"{p.name}.jsonl").exists())
+        write_latency_report(run_dir, latency_summary(run_dir, names))
+        return 0
+    companies = runner.load_companies(tasks_path)
+    if ids:
+        companies = [c for c in companies if c.domain in ids]
+    if limit:
+        companies = companies[:limit]
+    adapters = [registry.build(name) for name in (setup_names or registry.main_setups())]
+    for adapter in adapters:
+        pending = len([c for c in companies if c.domain not in runner.done_domains(run_dir / adapter.setup, adapter.setup)])
+        missing = f"  missing: {', '.join(adapter.missing_env())}" if adapter.missing_env() else ""
+        print(f"{adapter.setup:32s} {pending:4d} of {len(companies)} companies to look up{missing}")
+    blocked = [a.setup for a in adapters if a.missing_env() and any(
+        c.domain not in runner.done_domains(run_dir / a.setup, a.setup) for c in companies)]
+    if not execute:
+        print(f"\nPlan only. Add --execute to call the tools; this spends money. Answers go to {run_dir}/<setup>/")
+        return 0
+    if blocked:
+        print(f"\nNot running: missing credentials for {', '.join(blocked)}")
+        return 1
+    version = harness_version()
+    for adapter in adapters:
+        counts = runner.run_latency(adapter, companies, run_dir / adapter.setup, version)
+        print(f"{adapter.setup}: {counts}", flush=True)
+    write_latency_report(run_dir, latency_summary(run_dir, [a.setup for a in adapters]))
+    return 0
+
+
 def main() -> int:
     parser = argparse.ArgumentParser(description="Company Enrichment benchmark CLI")
     sub = parser.add_subparsers(dest="cmd", required=True)
@@ -259,6 +352,15 @@ def main() -> int:
     p_reread.add_argument("--run", type=Path, required=True, help="Run folder; its answers are rewritten in place")
     p_reread.add_argument("--setups", required=True,
                           help="Comma-separated setups: exa-research-v2, people-data-labs, company-enrich or zoominfo")
+    p_lat = sub.add_parser("latency", help="Latency pass: one company at a time, setups one after another; no grading")
+    p_lat.add_argument("--tasks", type=Path, required=True, help="JSONL of companies, as for run")
+    p_lat.add_argument("--setups", help="Comma-separated setup names (default: every main setup)")
+    p_lat.add_argument("--domains", help="Comma-separated company domains to use (default: all)")
+    p_lat.add_argument("--limit", type=int, default=0, help="Use only the first N companies after --domains (default: all)")
+    p_lat.add_argument("--out", type=Path, required=True,
+                       help="Latency folder; reuse it to resume. latency.md and latency.json are written into it")
+    p_lat.add_argument("--execute", action="store_true", help="Call the tools. Without it, only print the plan.")
+    p_lat.add_argument("--summary-only", action="store_true", help="Rebuild latency.md and latency.json from --out, no calls")
     args = parser.parse_args()
     if args.cmd == "selftest":
         return cmd_selftest(args.tasks)
@@ -273,6 +375,10 @@ def main() -> int:
         return cmd_grade(args.tasks, args.run, names, args.workers)
     if args.cmd == "reread":
         return cmd_reread(args.run, [s.strip() for s in args.setups.split(",") if s.strip()])
+    if args.cmd == "latency":
+        names = [s.strip() for s in args.setups.split(",") if s.strip()] if args.setups else None
+        ids = {s.strip() for s in args.domains.split(",") if s.strip()} if args.domains else None
+        return cmd_latency(args.tasks, names, ids, args.limit, args.out, args.execute, args.summary_only)
     if args.cmd == "list-tools":
         for tool, setups in load_tools().items():
             print(f"{tool}: {', '.join(setups)}")
