@@ -5,6 +5,7 @@ judge:
         rules:
           city_metros:
             Brooklyn: '35614'
+            Encino: '31084'
             New York City: '35614'
           key_no_place:
           - bundesweit
