@@ -106,7 +106,12 @@ def warm(endpoint: str) -> None:
     if found is None:
         return
     url = found.group(0)
-    pool = session_for(url).get_adapter(url).poolmanager.connection_from_url(url)
+    session = session_for(url)
+    request = requests.Request("GET", url).prepare()
+    # The same pool Session.send picks: its TLS settings (CA bundle, client cert, proxies) key the pool.
+    settings = session.merge_environment_settings(request.url, None, None, None, None)
+    pool = session.get_adapter(url).get_connection_with_tls_context(
+        request, verify=settings["verify"], proxies=settings["proxies"], cert=settings["cert"])
     conn = pool._get_conn()
     try:
         if conn.sock is None:
