@@ -47,6 +47,12 @@ def parse(data: dict[str, Any]) -> CompanyRecord:
         minimum, maximum = numbers[0], numbers[0]
     else:
         minimum, maximum = None, None
+    # `primaryIndustry` is ZoomInfo's primary industry as [sector, sub-industry], e.g. ["Construction", "Architecture,
+    # Engineering & Design"]. Its most specific label is the answer's industry; the sector and the other industries follow.
+    primary = [str(v) for v in as_list(data.get("primaryIndustry")) if v]
+    lead = [primary[-1]] if primary else []
+    lead += [str(data["industry"])] if data.get("industry") else []
+    industries = list(dict.fromkeys(lead + primary + [str(v) for v in as_list(data.get("industries")) if v]))
     return CompanyRecord(
         legal_name=data.get("name"),
         primary_domain=data.get("domain") or data.get("website"),
@@ -54,8 +60,8 @@ def parse(data: dict[str, Any]) -> CompanyRecord:
         hq_country=data.get("country"),
         hq_city=data.get("city"),
         founded_year=_int(data.get("foundedYear")),
-        industry=data.get("industry"),
-        industries=[str(v) for v in as_list(data.get("industries") or data.get("primaryIndustry")) if v],
+        industry=industries[0] if industries else None,
+        industries=industries,
         linkedin_url=linkedin,
         headcount_min=minimum,
         headcount_max=maximum,

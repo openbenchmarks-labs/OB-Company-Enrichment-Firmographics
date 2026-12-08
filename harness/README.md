@@ -29,12 +29,11 @@ runs/<run>/
 
 `python -m harness.run run --tasks <file>` prints the plan and stops. Add `--execute` to call the tools, which costs money. Pass the same `--out` folder again to resume a run. Each answer records `harness`: the commit it ran on, whether the checkout had uncommitted changes (`dirty`), and the setup's concurrency (`workers`). Compare latency only between answers of the same commit.
 
-An answer's `latency_ms` is the vendor's time, without our connection setup or a retry's backoff. For the Nimble and Seltz search setups it is the search request only; the extraction model's time is ours and is saved as `extraction.latency_ms` in the raw file. For the runs we start and then check on, the wait between our checks is not counted:
+An answer's `latency_ms` is the vendor's time, without our connection setup. For a single request it excludes a retry's backoff. For the Nimble and Seltz search setups it is the search request only; the extraction model's time is ours and is saved as `extraction.latency_ms` in the raw file.
 
-- Nimble agents: our create request, Nimble's own run time (`created_at` to `completed_at`) and the result request.
-- Parallel: our create request and Parallel's own run time (`created_at` to `modified_at` of the finished run). The result arrives in a call that waits for the run to finish; its download after the finish is not counted.
+The agent setups (Firecrawl agent, Nimble agents, Parallel) start a run and then check on it. All three are timed the same way, by our own clock: from the request that starts the run until the result is in hand, less our connection setup. Status is checked every second, so a run can read up to 1 s long; Parallel's result call waits on Parallel's side and returns when the run ends. Retries during the run count. Nimble's and Parallel's own run times (`created_at` to `completed_at` / `modified_at`) are saved as `vendor_run_ms` in the raw file for reference.
 
-A run that did not finish, or gave no times, is timed by our own clock. ZoomInfo runs through the `gtm` CLI, so its time includes starting the CLI, and one call covers a batch of companies.
+ZoomInfo runs through the `gtm` CLI, so its time includes starting the CLI, and one call covers a batch of companies.
 
 ## What `grade` writes
 
