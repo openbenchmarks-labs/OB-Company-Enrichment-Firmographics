@@ -93,12 +93,14 @@ invent values. Return only the object required by outputSchema."""
 
 
 def parse_structured_value(value: Any) -> dict[str, Any]:
-    """Check that a decoded answer has exactly the schema's keys and that its list fields are lists."""
+    """Check that a decoded answer has every schema key and that its list fields are lists; drop keys the schema
+    doesn't ask for."""
     if not isinstance(value, dict):
         raise ValueError("response JSON was not an object")
     expected = set(OUTPUT_SCHEMA["properties"])
-    if set(value) != expected:
-        raise ValueError(f"response schema keys differ: got={sorted(value)}, expected={sorted(expected)}")
+    if missing := expected - set(value):
+        raise ValueError(f"response schema keys missing: {sorted(missing)}")
+    value = {key: value[key] for key in OUTPUT_SCHEMA["properties"]}
     if not isinstance(value.get("industries"), list) or not isinstance(value.get("sources"), list):
         raise ValueError("response list fields were not arrays")
     return value
