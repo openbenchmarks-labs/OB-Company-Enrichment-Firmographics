@@ -78,16 +78,17 @@ class ParallelTask(Adapter):
             raise ValueError("Parallel Task returned no run_id")
         run_id = created["run_id"]
         result = self._wait_for_result(run_id, headers, started)
-        # Our create request plus Parallel's own run time (created_at to modified_at of the finished run), so our
-        # re-check waits and retry backoff are not counted; our own clock when the run gives no times.
+        # Our own clock, as for every agent setup: from the create request to the result in hand, less our connection
+        # setup. The result request waits on Parallel's side and returns when the run ends; other checks are 1 s
+        # apart. Parallel's own run time (created_at to modified_at) is kept in raw["vendor_run_ms"] for reference.
+        latency_ms = round((time.monotonic() - started) * 1000 - (http_client.connect_ms() - connect_before))
         run = result.get("run") or {}
         run_ms = http_client.between_ms(run.get("created_at"), run.get("modified_at"))
-        latency_ms = round(create.latency_ms + run_ms if run_ms is not None else
-                           (time.monotonic() - started) * 1000 - (http_client.connect_ms() - connect_before))
         value = parse_task_output(result.get("output"))
         processor = self.settings.get("processor", "core")
         cost_unit = f"parallel_task_{processor}_run"
-        raw = {"run_id": run_id, "sources": value["sources"], "created": created, "result": result}
+        raw = {"run_id": run_id, "sources": value["sources"], "created": created, "result": result,
+               "vendor_run_ms": round(run_ms) if run_ms is not None else None}
         if not has_scored_value(value):
             return self.answer(company, "not_found", latency_ms=latency_ms, cost_units=1, cost_unit=cost_unit, raw=raw)
         return self.answer(
@@ -106,7 +107,7 @@ class ParallelTask(Adapter):
                 run = http_client.request_json("GET", f"{URL}/{run_id}", headers=headers, timeout=60).body
                 state = run.get("status") if isinstance(run, dict) else None
                 if state in ACTIVE:
-                    time.sleep(5)
+                    time.sleep(1)
                     continue
                 raise RuntimeError(f"Parallel Task run {run_id} {state}: {run.get('error') if isinstance(run, dict) else run}")
             if not response.ok:
@@ -117,7 +118,7 @@ class ParallelTask(Adapter):
                 raise RuntimeError(f"Parallel Task run {run_id} {status}: {(body.get('run') or {}).get('error')}")
             if isinstance(body, dict) and body.get("output"):
                 return body
-            time.sleep(2)
+            time.sleep(1)
         raise TimeoutError(f"Parallel Task run {run_id} did not finish within {DEADLINE_S} s")
 
 
