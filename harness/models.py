@@ -30,6 +30,7 @@ class Answer:
     error_class: str | None = None  # "ours" or "vendor" for a failed lookup; None for an answer.
     attempts: list[dict[str, Any]] | None = None  # The failed tries before the answer. None when the first try answered.
     raw: Any = None  # The vendor's responses, with API keys removed. Saved apart from the answer row.
+    item_ms: int | None = None  # Our clock for the whole item, set by the latency pass only; None in a normal run.
     queried_at: str = dataclasses.field(
         default_factory=lambda: datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"))
 
@@ -43,4 +44,5 @@ class Answer:
             "queried_at": self.queried_at, "setup": self.setup, **({"extra": extra} if extra else {}),
             **({"error_class": self.error_class} if self.error_class else {}),
             **({"attempts": self.attempts} if self.attempts else {}),
+            **({"item_ms": self.item_ms} if self.item_ms is not None else {}),
         }
