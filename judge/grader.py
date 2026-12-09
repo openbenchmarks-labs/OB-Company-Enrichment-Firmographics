@@ -139,11 +139,11 @@ def _parse_hq(raw: str | None) -> tuple[list[str], set[str]]:
 def grade_hq(truth: str | None, pred: str | None) -> str:
     if not truth:
         return "not_scoreable"
-    if not pred:
-        return "wrong"
     t_cities, t_countries = _parse_hq(truth)
     if t_cities and set(t_cities) <= NO_PLACE:
         return "not_scoreable"
+    if not pred:
+        return "wrong"
     p_cities, p_countries = _parse_hq(pred)
     if not t_countries & p_countries:
         return "wrong"
