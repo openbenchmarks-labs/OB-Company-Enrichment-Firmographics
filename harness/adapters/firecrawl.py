@@ -21,6 +21,10 @@ COST_UNIT = "firecrawl_credit"
 # tail past 180 s, so the cutoff sits far above it.
 DEADLINE_S = 600
 POLL_S = 1
+# A "completed" reply often lacks creditsUsed, or reports 0; the count lands in the same job a moment later. Read the
+# finished job again for up to this long before keeping what it gave. Firecrawl keeps a finished job for about 24 hours,
+# so a count still missing here can be read from the saved job_id after the run.
+CREDITS_WAIT_S = 10
 
 
 def unwrap(data: Any) -> Any:
@@ -70,8 +74,18 @@ class FirecrawlAgent(Adapter):
         # apart, so a run that went async can read up to 1 s long.
         latency_ms = round((time.monotonic() - started) * 1000 - (http_client.connect_ms() - connect_before))
         credits = body.get("creditsUsed")
+        credit_polls = 0
+        waited_from = time.monotonic()
+        while not (isinstance(credits, (int, float)) and credits > 0) and job_id \
+                and time.monotonic() - waited_from < CREDITS_WAIT_S:
+            time.sleep(POLL_S)
+            credit_polls += 1
+            response = http_client.request("GET", f"{URL}/{job_id}", headers=headers, timeout=60)
+            if response.ok and isinstance(response.body, dict) and isinstance(response.body.get("creditsUsed"), (int, float)):
+                credits = response.body["creditsUsed"]
         units = credits if isinstance(credits, (int, float)) else None
-        raw = {"request": {k: v for k, v in request_body.items() if k != "schema"}, "response": body, "credits_used": credits}
+        raw = {"request": {k: v for k, v in request_body.items() if k != "schema"}, "response": body, "job_id": job_id,
+               "credits_used": credits, "credit_polls": credit_polls}
         value = parse_structured_value(unwrap(body.get("data")))
         if not has_scored_value(value):
             return self.answer(company, "not_found", latency_ms=latency_ms, cost_units=units, cost_unit=COST_UNIT, raw=raw)
