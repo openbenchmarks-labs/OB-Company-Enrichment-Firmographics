@@ -9,7 +9,7 @@ from pathlib import Path
 from typing import Any
 
 from .company import employee_band
-from .http_client import TRIES, HTTPError, redact
+from .http_client import TRIES, HTTPError, redact, warm
 from .models import Answer, Company
 from .tool_base import Adapter, failure_class
 
@@ -81,6 +81,34 @@ class _Pacer:
         time.sleep(delay)
 
 
+def lookup_batch(adapter: Adapter, batch: list[Company]) -> list[Answer]:
+    tries: list[dict[str, Any]] = []
+    token = TRIES.set(tries)
+    try:
+        answers = adapter.lookup_many(batch)
+    except Exception as error:  # A failure is saved as an "error" answer and retried on the next run.
+        # The vendor's error reply is kept, so a 409 or a 402 can be read after the run.
+        raw = {"status": error.status, "body": error.response.body} if isinstance(error, HTTPError) else None
+        answers = [adapter.answer(c, "error", error=f"{type(error).__name__}: {error}"[:500],
+                                  error_class=failure_class(error), raw=raw) for c in batch]
+    finally:
+        TRIES.reset(token)
+    for a in answers:
+        a.attempts = tries or None
+    return answers
+
+
+def save_answers(out: Path, setup: str, answers: list[Answer], counts: dict[str, int], run_info: dict[str, Any]) -> None:
+    raw_dir = out / "raw" / setup
+    raw_dir.mkdir(parents=True, exist_ok=True)
+    with answers_path(out, setup).open("a") as handle:
+        for a in answers:
+            if a.raw is not None:
+                (raw_dir / f"{a.domain}.json").write_text(json.dumps(redact(a.raw), indent=1, default=str))
+            handle.write(json.dumps({**a.row(), "harness": run_info}, default=str) + "\n")
+            counts[a.status] = counts.get(a.status, 0) + 1
+
+
 def run_setup(adapter: Adapter, companies: list[Company], out: Path, workers: int,
               harness: dict[str, Any]) -> dict[str, int]:
     """Look up every company this setup has no answer for yet. Returns counts by status. Each answer records `harness`
@@ -89,41 +117,43 @@ def run_setup(adapter: Adapter, companies: list[Company], out: Path, workers: in
     pending = [c for c in companies if c.domain not in done]
     batches = [pending[i:i + adapter.batch_size] for i in range(0, len(pending), adapter.batch_size)]
     pacer, write_lock = _Pacer(adapter.seconds_between_requests), threading.Lock()
-    raw_dir = out / "raw" / adapter.setup
     counts: dict[str, int] = {"skipped": len(companies) - len(pending)}
 
     def one(batch: list[Company]) -> list[Answer]:
         pacer.wait()
-        tries: list[dict[str, Any]] = []
-        token = TRIES.set(tries)
-        try:
-            answers = adapter.lookup_many(batch)
-        except Exception as error:  # A failure is saved as an "error" answer and retried on the next run.
-            # The vendor's error reply is kept, so a 409 or a 402 can be read after the run.
-            raw = {"status": error.status, "body": error.response.body} if isinstance(error, HTTPError) else None
-            answers = [adapter.answer(c, "error", error=f"{type(error).__name__}: {error}"[:500],
-                                      error_class=failure_class(error), raw=raw) for c in batch]
-        finally:
-            TRIES.reset(token)
-        for a in answers:
-            a.attempts = tries or None
-        return answers
+        return lookup_batch(adapter, batch)
 
     def save(answers: list[Answer]) -> None:
         with write_lock:
-            raw_dir.mkdir(parents=True, exist_ok=True)
-            with answers_path(out, adapter.setup).open("a") as handle:
-                for a in answers:
-                    if a.raw is not None:
-                        (raw_dir / f"{a.domain}.json").write_text(json.dumps(redact(a.raw), indent=1, default=str))
-                    handle.write(json.dumps({**a.row(), "harness": run_info}, default=str) + "\n")
-                    counts[a.status] = counts.get(a.status, 0) + 1
+            save_answers(out, adapter.setup, answers, counts, run_info)
 
     limit = max(1, min(workers, adapter.max_workers or workers))
     run_info = {**harness, "workers": limit}
     with ThreadPoolExecutor(max_workers=limit) as pool:
         for future in as_completed([pool.submit(one, batch) for batch in batches]):
             save(future.result())
+    return counts
+
+
+def run_latency(adapter: Adapter, companies: list[Company], out: Path, harness: dict[str, Any]) -> dict[str, int]:
+    """The latency pass for one setup: one company (or batch) at a time, after an untimed warm-up that opens the
+    connection. Each answer records `item_ms`, our clock for the whole item; latency_ms is the vendor's call."""
+    done = done_domains(out, adapter.setup)
+    pending = [c for c in companies if c.domain not in done]
+    counts: dict[str, int] = {"skipped": len(companies) - len(pending)}
+    if not pending:
+        return counts
+    warm(adapter.spec.get("endpoint") or "")
+    pacer, run_info = _Pacer(adapter.seconds_between_requests), {**harness, "workers": 1}
+    for i in range(0, len(pending), adapter.batch_size):
+        batch = pending[i:i + adapter.batch_size]
+        pacer.wait()
+        started = time.perf_counter()
+        answers = lookup_batch(adapter, batch)
+        item_ms = round((time.perf_counter() - started) * 1000 / len(batch))
+        for a in answers:
+            a.item_ms = item_ms
+        save_answers(out, adapter.setup, answers, counts, run_info)
     return counts
 
 
