@@ -33,9 +33,12 @@ def truth_of(row: dict[str, Any]) -> dict[str, Any]:
     alternates = row.get("linkedin_url_alternates") or []
     if isinstance(alternates, str):
         alternates = [url.strip() for url in alternates.split(",") if url.strip()]
+    hq_city = str(row.get("hq_city") or "").strip()
+    hq_country = str(row.get("hq_country") or "").strip()
     return {
         "domain": company_of(row).domain,
-        "hq": ", ".join(str(v).strip() for v in (row.get("hq_city"), row.get("hq_country")) if v) or None,
+        "hq": ", ".join(part for part in (hq_city, hq_country) if part) or None,
+        "hq_city_only": bool(hq_city and not hq_country),
         "industry": row.get("industry"),
         "employee_band": employee_band(row.get("headcount_min"), row.get("headcount_max")),
         "employee_count": row.get("headcount_exact"),
