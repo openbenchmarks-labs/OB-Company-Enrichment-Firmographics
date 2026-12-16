@@ -20,17 +20,32 @@ Every tool receives the same company domains and is evaluated on five structured
 
 ## Tools evaluated
 
-10 tools configured in [`tools/`](tools/README.md):
+13 setups from 10 providers, configured in [`tools/`](tools/README.md):
 
-`apollo`, `company-enrich`, `coresignal`, `exa`, `nimble`, `parallel`, `people-data-labs`, `predictleads`, `seltz`, `zoominfo`
+- Data APIs: `apollo`, `company-enrich`, `people-data-labs`, `predictleads-enrichment`, `zoominfo`
+- Research APIs and agents: `exa-research-v2`, `firecrawl-agent`, `nimble-agents-medium`, `parallel-task`, `parallel-task-pro`
+- Search APIs, read into the five fields by an LLM extractor (`gpt-5.6-terra`, medium effort): `nimble-standard`, `seltz-search-companies`, `seltz-search-web`
+
+Baseline, not ranked: `model-only-gpt-6.3-astra`, GPT-6.3 Astra with no search tools, given the same instruction and answer schema as the research setups.
 
 ## Dataset
 
 - **Public split:** 10 companies published on Hugging Face at [`openbenchmarks/OB-Company-Enrichment-Firmographics`](https://huggingface.co/datasets/openbenchmarks/OB-Company-Enrichment-Firmographics).
 - **Public sample:** 4 example companies are committed in [`data/sample.jsonl`](data/sample.jsonl) for offline verification (`selftest`) and schema reference.
+- **Validation split:** 200 companies, built like the private split. Available on request.
 - **Private split:** The full evaluation cohort used for the published leaderboard (spanning stable-large companies, long-tail companies, subsidiaries, and verified rebrands) is kept private so vendors cannot train on it.
 
 See [`data/README.md`](data/README.md) for the file schema.
+
+## Success rate and tiers
+
+For each company, a setup scores the share of the key's fields it got right; a field the key leaves blank is not scored, and a missing answer is wrong. The success rate is the mean of those scores over the companies.
+
+Tiers come from a paired bootstrap over the companies (10,000 resamples, 95% intervals). The highest-scoring setup leads Tier 1, and every setup whose interval for its gap to the leader includes zero joins that tier; the next tier starts from the best setup left. After grading a run:
+
+```sh
+.venv/bin/python -B -m judge.tiers runs/my-run/graded.json
+```
 
 ## Repository structure
 

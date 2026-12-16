@@ -1,0 +1,18 @@
+tool: model-only
+name: Model only (no search)
+env:
+- OPENAI_API_KEY
+setups:
+  model-only-gpt-6.3-astra:
+    class: baseline
+    endpoint: POST https://api.openai.com/v1/responses
+    settings:
+      model: gpt-6.3-astra
+      reasoning_effort: high
+      max_output_tokens: 32000
+      max_workers: 128
+    pricing:
+      usd: null
+      unit: model call
+      source: https://developers.openai.com/api/docs/pricing
+      note: No tools. Cost is the model's tokens at list price, $10 per million input tokens and $50 per million output tokens.
