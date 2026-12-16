@@ -37,7 +37,8 @@ def _object(value: Any) -> dict[str, Any]:
 def parse(body: dict[str, Any]) -> CompanyRecord:
     location = _object(body.get("location"))
     country = _object(location.get("country"))
-    city = _object(location.get("city"))
+    # The HQ's first part is the city, or the state when no city is given.
+    place = _object(location.get("city")).get("name") or _object(location.get("state")).get("name")
     low, high = EMPLOYEE_RANGES.get(str(body.get("reported_employees") or body.get("employees")), (None, None))
     # The answer's industry is the reported (LinkedIn) one, else CompanyEnrich's own sector; the `industries` list is not
     # ordered by either, so both lead the list.
@@ -48,7 +49,7 @@ def parse(body: dict[str, Any]) -> CompanyRecord:
         legal_name=body.get("name"),
         primary_domain=body.get("domain") or body.get("website"),
         hq_country=country.get("name") or country.get("code"),
-        hq_city=city.get("name"),
+        hq_city=place,
         founded_year=body.get("founded_year"),
         industry=industries[0] if industries else None,
         industries=industries,
