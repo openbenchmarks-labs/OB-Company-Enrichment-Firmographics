@@ -1,6 +1,6 @@
 # OB-Company-Enrichment (Firmographics)
 
-Open, independent benchmark of company enrichment APIs on human-reviewed companies. Every tool receives the same company domain and returns five firmographic fields: headquarters, industry, employee band, founding year and LinkedIn URL. Each field is graded against verified ground truth. Tools in the code: Apollo, People Data Labs, ZoomInfo, Coresignal, CompanyEnrich, PredictLeads, Nimble, Parallel, Exa and Seltz.
+Open, independent benchmark of company enrichment APIs on human-reviewed companies. Every tool receives the same company domain and returns five firmographic fields: headquarters, industry, employee band, founding year and LinkedIn URL. Each field is graded against verified ground truth. The board has 13 setups from 10 providers: Apollo, CompanyEnrich, Exa, Firecrawl, Nimble, Parallel, People Data Labs, PredictLeads, Seltz and ZoomInfo.
 
 **Live leaderboard:** [openbenchmarks.com/company-enrichment](https://openbenchmarks.com/company-enrichment) · **Public dataset:** [`openbenchmarks/OB-Company-Enrichment-Firmographics`](https://huggingface.co/datasets/openbenchmarks/OB-Company-Enrichment-Firmographics)
 
@@ -33,7 +33,7 @@ Baseline, not ranked: `model-only-gpt-6.3-astra`, GPT-6.3 Astra with no search t
 - **Public split:** 10 companies published on Hugging Face at [`openbenchmarks/OB-Company-Enrichment-Firmographics`](https://huggingface.co/datasets/openbenchmarks/OB-Company-Enrichment-Firmographics).
 - **Public sample:** 4 example companies are committed in [`data/sample.jsonl`](data/sample.jsonl) for offline verification (`selftest`) and schema reference.
 - **Validation split:** 200 companies, built like the private split. Available on request.
-- **Private split:** The full evaluation cohort used for the published leaderboard (spanning stable-large companies, long-tail companies, subsidiaries, and verified rebrands) is kept private so vendors cannot train on it.
+- **Private split:** The 873 companies the published leaderboard is scored on (167 stable large, 340 long tail, 187 subsidiaries and 179 verified rebrands) are kept private so vendors cannot train on them.
 
 See [`data/README.md`](data/README.md) for the file schema.
 
@@ -41,7 +41,7 @@ See [`data/README.md`](data/README.md) for the file schema.
 
 For each company, a setup scores the share of the key's fields it got right; a field the key leaves blank is not scored, and a missing answer is wrong. The success rate is the mean of those scores over the companies.
 
-Tiers come from a paired bootstrap over the companies (10,000 resamples, 95% intervals). The highest-scoring setup leads Tier 1, and every setup whose interval for its gap to the leader includes zero joins that tier; the next tier starts from the best setup left. After grading a run:
+Tiers come from a paired bootstrap over the companies (10,000 resamples, 95% intervals). The highest-scoring setup starts Tier 1, and every setup whose interval for its gap to the leader includes zero joins that tier; the next tier starts from the best setup left. After grading a run:
 
 ```sh
 .venv/bin/python -B -m judge.tiers runs/my-run/graded.json

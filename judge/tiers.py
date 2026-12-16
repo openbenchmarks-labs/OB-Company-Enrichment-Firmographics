@@ -6,7 +6,7 @@ scores over the companies, each company weighted equally; a company with no scor
 
 Tiers come from a paired bootstrap over the companies. All setups are compared on the same resampled companies: draw
 the companies with replacement (10,000 times), take the mean gap between two setups on each draw, and use the 2.5th
-and 97.5th percentiles of those gaps as the 95% interval. The highest-scoring setup leads Tier 1, and every setup whose
+and 97.5th percentiles of those gaps as the 95% interval. The highest-scoring setup starts Tier 1, and every setup whose
 interval against it includes zero joins that tier; the next tier starts from the best setup left. Intervals are not
 corrected for multiple comparisons. The random draws are seeded from `--seed`, so a rerun gives the same tiers.
 
