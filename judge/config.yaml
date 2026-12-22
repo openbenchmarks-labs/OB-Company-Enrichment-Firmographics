@@ -4,9 +4,16 @@ judge:
       metro:
         rules:
           city_metros:
-            Brooklyn: '35614'
-            Encino: '31084'
-            New York City: '35614'
+            Boise, ID: '14260'
+            Bronx, NY: '35614'
+            Brooklyn, NY: '35614'
+            Encino, CA: '31084'
+            Honolulu, HI: '46520'
+            Manhattan, NY: '35614'
+            New York City, NY: '35614'
+            Queens, NY: '35614'
+            Staten Island, NY: '35614'
+            The Bronx, NY: '35614'
           key_no_place:
           - bundesweit
           same_area:

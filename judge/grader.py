@@ -30,6 +30,15 @@ def _compact(text: str) -> str:
     return re.sub(r"[^a-z0-9]", "", text)
 
 
+ABBREVIATIONS = {"st": "saint", "ste": "sainte", "mt": "mount", "ft": "fort"}
+
+
+def _place_key(name: str) -> str:
+    """A US place name as metros.json keys it: its words, with "St." read as Saint, so "St. Louis" and "Saint-Louis"
+    are one name ("West Chester" and "Westchester" stay two)."""
+    return " ".join(ABBREVIATIONS.get(w, w) for w in re.findall(r"[a-z0-9]+", _norm_text(name)))
+
+
 def _build_country_map() -> dict[str, str]:
     out: dict[str, str] = {}
     for row in PLACES.get("countries") or []:
@@ -62,10 +71,28 @@ COMPACT_CITY_MAP: dict[str, str] = {}
 for _name, _city in CITY_MAP.items():
     COMPACT_CITY_MAP.setdefault(_compact(_name), _city)
 HQ_RULES = FIELDS["hq"]["metro"]["rules"]
-# US metro areas of each city's principal Census place (`metros`, not `also`), plus the rules' readings of places the
-# Census lists under another name (a borough is a county, not a place).
-CITY_METROS = {_norm_text(row["name"]): set(row.get("metros") or []) for row in METROS.get("cities") or []}
-CITY_METROS.update({_norm_text(name): {code} for name, code in (HQ_RULES.get("city_metros") or {}).items()})
+
+
+def _build_us_places() -> dict[str, tuple[str, dict[str, set[str]]]]:
+    """Place key -> (state of the name's most populous place, metros of the name's place in each state). The rules'
+    "City, ST" readings cover places the Census lists under another name or not at all (a borough is a county, not a
+    place) and become the name's principal reading."""
+    out: dict[str, tuple[str, dict[str, set[str]]]] = {}
+    for row in METROS.get("cities") or []:
+        state = row["place"].rsplit(", ", 1)[1]
+        by_state: dict[str, set[str]] = {}
+        for other, metro in row.get("also") or []:
+            by_state.setdefault(other, set()).add(metro)
+        by_state[state] = set(row.get("metros") or [])
+        out[_place_key(row["name"])] = (state, by_state)
+    for name, code in (HQ_RULES.get("city_metros") or {}).items():
+        city, state = name.rsplit(", ", 1)
+        _, by_state = out.get(_place_key(city), (state, {}))
+        out[_place_key(city)] = (state, {**by_state, state: {code}})
+    return out
+
+
+US_PLACES = _build_us_places()
 CBSA = {code: row["cbsa"] for code, row in METROS["metros"].items()}
 NO_PLACE = {_norm_text(name) for name in HQ_RULES.get("key_no_place") or []}
 SAME_AREA = [tuple(pair) for pair in HQ_RULES.get("same_area") or []]
@@ -74,18 +101,24 @@ PLACE_SPLIT = re.compile(r"\s+or\s+|\s+[-–]\s+|[,/()]")
 CITY_NAMES = set(CITY_MAP.values())
 # Countries that are one city: any city named inside them is the city.
 CITY_STATES = {"SG", "HK", "MO", "MC", "VA"}
-# US state names and postal codes, which vendors write between the city and the country.
-US_STATES = {_norm_text(s) for s in (
+# US state/territory names and postal codes, which vendors write between the city and the country ("D.C." is DC).
+US_STATE_NAMES = (
     "Alabama", "Alaska", "Arizona", "Arkansas", "California", "Colorado", "Connecticut", "Delaware",
     "District of Columbia", "Florida", "Georgia", "Hawaii", "Idaho", "Illinois", "Indiana", "Iowa", "Kansas",
     "Kentucky", "Louisiana", "Maine", "Maryland", "Massachusetts", "Michigan", "Minnesota", "Mississippi", "Missouri",
     "Montana", "Nebraska", "Nevada", "New Hampshire", "New Jersey", "New Mexico", "New York", "North Carolina",
-    "North Dakota", "Ohio", "Oklahoma", "Oregon", "Pennsylvania", "Rhode Island", "South Carolina", "South Dakota",
-    "Tennessee", "Texas", "Utah", "Vermont", "Virginia", "Washington", "West Virginia", "Wisconsin", "Wyoming", "AL",
-    "AK", "AZ", "AR", "CA", "CO", "CT", "DE", "DC", "FL", "GA", "HI", "ID", "IL", "IN", "IA", "KS", "KY", "LA", "ME",
-    "MD", "MA", "MI", "MN", "MS", "MO", "MT", "NE", "NV", "NH", "NJ", "NM", "NY", "NC", "ND", "OH", "OK", "OR", "PA",
-    "RI", "SC", "SD", "TN", "TX", "UT", "VT", "VA", "WA", "WV", "WI", "WY",
-)}
+    "North Dakota", "Ohio", "Oklahoma", "Oregon", "Pennsylvania", "Puerto Rico", "Rhode Island", "South Carolina",
+    "South Dakota", "Tennessee", "Texas", "Utah", "Vermont", "Virginia", "Washington", "West Virginia", "Wisconsin",
+    "Wyoming",
+)
+US_STATE_CODES = (
+    "AL", "AK", "AZ", "AR", "CA", "CO", "CT", "DE", "DC", "FL", "GA", "HI", "ID", "IL", "IN", "IA", "KS", "KY", "LA",
+    "ME", "MD", "MA", "MI", "MN", "MS", "MO", "MT", "NE", "NV", "NH", "NJ", "NM", "NY", "NC", "ND", "OH", "OK", "OR",
+    "PA", "PR", "RI", "SC", "SD", "TN", "TX", "UT", "VT", "VA", "WA", "WV", "WI", "WY",
+)
+US_STATES = {_norm_text(name): code for name, code in zip(US_STATE_NAMES, US_STATE_CODES)}
+US_STATES.update({code.lower(): code for code in US_STATE_CODES})
+US_STATES["d.c."] = "DC"
 
 
 def _city(piece: str) -> str:
@@ -93,8 +126,23 @@ def _city(piece: str) -> str:
     return CITY_MAP.get(norm) or COMPACT_CITY_MAP.get(_compact(norm)) or norm
 
 
-def _metros(city: str) -> set[str]:
-    return CITY_METROS.get(city) or CITY_METROS.get(_norm_text(city)) or set()
+def _us_metros(names: list[str], state: str | None) -> tuple[set[str], set[str]]:
+    """Metros of the US places named, as written: the reading (the named state's most populous place of the name, else
+    the name's most populous place) and every place the name could be. The Census name is looked up first, so a
+    GeoNames alias of another city ("Bryn Mawr" for Bryn Mawr-Skyway, WA) does not replace it."""
+    reading, every = set(), set()
+    for name in names:
+        place = US_PLACES.get(_place_key(name)) or US_PLACES.get(_place_key(_city(name)))
+        if place is None:
+            continue
+        principal, by_state = place
+        if state:
+            reading |= by_state.get(state, set())
+            every |= by_state.get(state, set())
+        else:
+            reading |= by_state[principal]
+            every |= set().union(*by_state.values())
+    return reading, every
 
 
 def _one_name(a: str, b: str) -> bool:
@@ -114,26 +162,42 @@ def _pair_in(pairs: list[tuple[str, str]], a: set[str], b: set[str]) -> bool:
 def _same_metro(a: set[str], b: set[str]) -> bool:
     """One Census metropolitan area (the CBSA, so Tampa and St. Petersburg match), less the rules' different areas,
     plus their same areas."""
-    if _pair_in(DIFFERENT_AREA, a, b):
-        return False
-    return bool({CBSA[m] for m in a} & {CBSA[m] for m in b}) or _pair_in(SAME_AREA, a, b)
+    return any(
+        not _pair_in(DIFFERENT_AREA, {x}, {y}) and (CBSA[x] == CBSA[y] or _pair_in(SAME_AREA, {x}, {y}))
+        for x in a
+        for y in b
+    )
 
 
-def _parse_hq(raw: str | None) -> tuple[list[str], set[str]]:
-    """City readings and country codes. "Sandton, Johannesburg, ZA" and "Palo Alto or San Francisco, US" give every
-    city they name; "RO or Romania" and "England/GB" every country."""
+def _parse_hq(raw: str | None) -> tuple[list[str], set[str], list[str], str | None]:
+    """City readings, country codes, the cities as written, and the US state when exactly one is named.
+    "Sandton, Johannesburg, ZA" and "Palo Alto or San Francisco, US" give every city they name; "RO or Romania" and
+    "England/GB" every country; "Arlington, VA, US" the state VA."""
     parts = [p.strip() for p in str(raw or "").split(",") if p.strip()]
     if not parts:
-        return [], set()
+        return [], set(), [], None
     countries = {COUNTRY_MAP.get(_norm_text(c), _norm_text(c)) for c in re.split(r"\s+or\s+|/", parts[-1]) if c.strip()}
-    cities = []
+    cities, names, states = [], [], set()
+    saw_washington_part = False
     for i, part in enumerate(parts[:-1]):
         for piece in PLACE_SPLIT.split(part):
             norm = _norm_text(piece)
-            # After the first part, keep only known cities: "Buffalo, New York" names the state, not New York City.
-            if norm and (i == 0 or (norm not in US_STATES and _city(piece) in CITY_NAMES)):
+            if not norm:
+                continue
+            # After the first part, a state is the state and other names count only when they are known cities:
+            # "Buffalo, New York" names the state, not New York City.
+            if i and (state := US_STATES.get(norm)):
+                if norm == "washington":
+                    saw_washington_part = True
+                states.add(state)
+            elif i == 0 or _city(piece) in CITY_NAMES:
                 cities.append(_city(piece))
-    return cities, countries
+                names.append(norm)
+    if saw_washington_part and "DC" in states:
+        states.discard("WA")
+        cities.append(_city("washington"))
+        names.append("washington")
+    return cities, countries, names, states.pop() if len(states) == 1 else None
 
 
 def grade_hq(truth: str | None, pred: str | None) -> str:
@@ -141,22 +205,30 @@ def grade_hq(truth: str | None, pred: str | None) -> str:
         return "not_scoreable"
     if not pred:
         return "wrong"
-    t_cities, t_countries = _parse_hq(truth)
+    t_cities, t_countries, t_names, t_state = _parse_hq(truth)
     if t_cities and set(t_cities) <= NO_PLACE:
         return "not_scoreable"
-    p_cities, p_countries = _parse_hq(pred)
+    p_cities, p_countries, p_names, p_state = _parse_hq(pred)
     if not t_countries & p_countries:
         return "wrong"
-    if not t_cities or set(t_cities) & set(p_cities) or t_countries <= CITY_STATES:
+    if not t_cities or t_countries <= CITY_STATES:
         return "correct"
-    if any(_one_name(t, p) for t in t_cities for p in p_cities):
+    # One city name in two US states is two places ("Portland, OR" and "Portland, ME"): their metros decide.
+    states_apart = "US" in t_countries and None not in (t_state, p_state) and t_state != p_state
+    if not states_apart and (set(t_cities) & set(p_cities) or any(_one_name(t, p) for t in t_cities for p in p_cities)):
         return "correct"
     if "US" not in t_countries:
         return _model_grade("hq", truth, pred)
-    t_metros = set().union(*(_metros(c) for c in t_cities))
-    p_metros = set().union(*(_metros(c) for c in p_cities))
-    if t_metros and p_metros:
-        return "correct" if _same_metro(t_metros, p_metros) else "wrong"
+    # Right when the readings share a metro, wrong when no places the names could be do. Otherwise a name without a
+    # state is ambiguous ("Arlington" reads as Arlington, TX, but Arlington, VA lies in Washington's metro) and the
+    # model judge decides.
+    t_reading, t_every = _us_metros(t_names, t_state)
+    p_reading, p_every = _us_metros(p_names, p_state)
+    if t_reading and p_reading:
+        if _same_metro(t_reading, p_reading):
+            return "correct"
+        if not _same_metro(t_every, p_every):
+            return "wrong"
     return _model_grade("hq", truth, pred)
 
 
