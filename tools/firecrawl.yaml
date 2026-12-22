@@ -27,6 +27,7 @@ setups:
       max_turns: 6
       max_tool_calls: 6
       max_fetches: 2
+      max_results: 10
       max_output_tokens: 8000
       output_schema: enrichment
       max_workers: 8

@@ -46,13 +46,17 @@ DEFAULT_MCP_REASONING_EFFORT = "medium"
 DEFAULT_MCP_MAX_TURNS = 6
 DEFAULT_MCP_MAX_TOOL_CALLS = 6
 DEFAULT_MCP_MAX_FETCHES = 2
+DEFAULT_MCP_MAX_RESULTS = 10
 DEFAULT_MCP_MAX_OUTPUT_TOKENS = 8000
 DEFAULT_USD_PER_CREDIT = 0.00083
 MCP_MODEL_TIMEOUT_S = 300
 MCP_RESULT_CHARS = 32_000
 AUDIT_PREVIEW_CHARS = 4096
 
-_MCP_ACCOUNT_STATUSES = {401, 402, 403, 429}
+# Only genuine account/auth/billing errors (401/402) classify as `error_class="ours"` (`OurFailure`).
+# HTTP 403 (e.g. site-blocked scrapes such as LinkedIn) and 429 (retried in FirecrawlMcp with backoff)
+# must never halt grading for the entire setup.
+_MCP_ACCOUNT_STATUSES = {401, 402}
 _MCP_ACCOUNT_PHRASES = (
     "api key is invalid",
     "invalid api key",
@@ -60,7 +64,6 @@ _MCP_ACCOUNT_PHRASES = (
     "insufficient credits",
     "payment required",
     "unauthorized",
-    "rate limit",
 )
 _MCP_CREDIT_KEYS = ("creditsCost", "creditsUsed", "credits_used", "credits")
 # Fallback list credits used ONLY when a flat-priced MCP tool omits explicit usage. Variable-priced tools
@@ -71,10 +74,10 @@ _MCP_FALLBACK_CREDITS: dict[str, float] = {
 }
 
 # Standard OpenAI list prices per million tokens: (input, cached_input, cache_write, output).
-# Matches OB-Company-Search-Multi-Turn (PR #35 / #38) and OpenAI API pricing.
+# Aligned with `tools/model-only.yaml` (`gpt-6.3-astra`: $10/$50) and OB-Company-Search-Multi-Turn (`gpt-6.1-sol`: $2/$10).
 MODEL_LIST_PRICES: dict[str, tuple[float, float, float, float]] = {
     "gpt-6.1-sol": (2.0, 0.10, 2.50, 10.0),
-    "gpt-6.3-astra": (8.0, 0.40, 10.0, 40.0),
+    "gpt-6.3-astra": (10.0, 0.50, 12.50, 50.0),
     "gpt-5.6-sol": (5.0, 0.50, 6.25, 30.0),
 }
 
@@ -162,45 +165,77 @@ class FirecrawlAgent(Adapter):
 
 
 # ---- Firecrawl MCP (Scout + Alexandria) helpers --------------------------------------------------------------
+def _first_credit_in(container: Any) -> float | None:
+    if not isinstance(container, dict):
+        return None
+    for key in _MCP_CREDIT_KEYS:
+        val = container.get(key)
+        if not isinstance(val, bool) and isinstance(val, (int, float)) and val >= 0:
+            return float(val)
+    return None
+
+
 def _extract_credits_from_obj(parsed: Any) -> float | None:
     if not isinstance(parsed, dict):
         return None
-    for container in (parsed, parsed.get("data") if isinstance(parsed.get("data"), dict) else None):
-        if not isinstance(container, dict):
-            continue
-        for key in _MCP_CREDIT_KEYS:
-            val = container.get(key)
-            if not isinstance(val, bool) and isinstance(val, (int, float)) and val >= 0:
-                return float(val)
-    data = parsed.get("data")
-    if isinstance(data, dict) and isinstance(data.get("alexandria"), list):
+    data = parsed.get("data") if isinstance(parsed.get("data"), dict) else None
+    metadata = parsed.get("metadata") if isinstance(parsed.get("metadata"), dict) else None
+    data_metadata = data.get("metadata") if (data is not None and isinstance(data.get("metadata"), dict)) else None
+    for container in (parsed, data, metadata, data_metadata):
+        found = _first_credit_in(container)
+        if found is not None:
+            return found
+    if data is not None and isinstance(data.get("alexandria"), list):
         total = 0.0
-        found = False
+        found_any = False
         for item in data["alexandria"]:
             if not isinstance(item, dict):
                 continue
-            for key in _MCP_CREDIT_KEYS:
-                val = item.get(key)
-                if not isinstance(val, bool) and isinstance(val, (int, float)) and val >= 0:
-                    total += float(val)
-                    found = True
+            item_val = None
+            for sub in (item, item.get("metadata"), item.get("data")):
+                item_val = _first_credit_in(sub)
+                if item_val is not None:
                     break
-        if found:
+            if item_val is not None:
+                total += item_val
+                found_any = True
+        if found_any:
             return total
     providers = parsed.get("providers")
     if isinstance(providers, list):
         total = 0.0
-        found = False
+        found_any = False
         for item in providers:
             if not isinstance(item, dict):
                 continue
-            val = item.get("credits")
-            if not isinstance(val, bool) and isinstance(val, (int, float)) and val >= 0:
-                total += float(val)
-                found = True
-        if found:
+            val = _first_credit_in(item)
+            if val is not None:
+                total += val
+                found_any = True
+        if found_any:
             return total
     return None
+
+
+def _normalize_mcp_arguments(name: str, arguments: dict[str, Any], *, max_results: int) -> dict[str, Any]:
+    """Enforce search-result parity on `firecrawl_search` (inject default `limit` and clamp `limit <= max_results`)."""
+    args = dict(arguments)
+    if name == "firecrawl_search" and max_results > 0:
+        raw_limit = args.get("limit")
+        if isinstance(raw_limit, bool) or not isinstance(raw_limit, (int, float)):
+            args["limit"] = max_results
+        else:
+            args["limit"] = max(1, min(int(raw_limit), max_results))
+    return args
+
+
+def _mcp_call_ops(name: str, arguments: dict[str, Any]) -> int:
+    """How many paid budget slots one MCP call consumes (`len(calls)` for batched `alexandria_library_read`)."""
+    if name == "alexandria_library_read":
+        calls = arguments.get("calls")
+        if isinstance(calls, list) and len(calls) > 0:
+            return len(calls)
+    return 1
 
 
 def extract_mcp_credits(text: str, tool_name: str, *, raw: Any = None, is_free: bool = False) -> tuple[float | None, str]:
@@ -417,11 +452,13 @@ class FirecrawlMcpScout(Adapter):
         max_turns = max(1, int(self.settings.get("max_turns", DEFAULT_MCP_MAX_TURNS)))
         max_tool_calls = max(0, int(self.settings.get("max_tool_calls", DEFAULT_MCP_MAX_TOOL_CALLS)))
         max_fetches = max(0, int(self.settings.get("max_fetches", DEFAULT_MCP_MAX_FETCHES)))
+        max_results = max(1, int(self.settings.get("max_results", DEFAULT_MCP_MAX_RESULTS)))
         max_output_tokens = int(self.settings.get("max_output_tokens", DEFAULT_MCP_MAX_OUTPUT_TOKENS))
         usd_per_credit = float((self.spec.get("pricing") or {}).get("usd") or DEFAULT_USD_PER_CREDIT)
         configured_tools = self._configured_tools()
         allow_fetch = max_fetches > 0
 
+        connect_before = http_client.connect_ms()
         started = time.perf_counter()
         connect_started = time.perf_counter()
         mcp_instructions = ""
@@ -550,25 +587,35 @@ class FirecrawlMcpScout(Adapter):
             for call in calls:
                 name = _call_value(call, "name")
                 call_id = _call_value(call, "call_id") or _call_value(call, "id")
-                arguments = _call_arguments(call)
+                arguments = _normalize_mcp_arguments(name, _call_arguments(call), max_results=max_results)
                 is_free = bool(mcp is not None and mcp.is_free(name))
                 is_fetch = bool(mcp is not None and mcp.is_fetch(name))
                 kind = "fetch" if is_fetch else "free" if is_free else "paid"
                 limit = max_fetches if kind == "fetch" else max_tool_calls
+                n_ops = _mcp_call_ops(name, arguments) if kind == "paid" else 1
+                remaining = max(0, limit - used[kind])
 
-                if used[kind] >= limit:
+                if n_ops > remaining:
                     label = {"paid": "paid data call", "fetch": "page scrape", "free": "catalogue lookup"}[kind]
                     tool_calls.append({
                         "turn": turn_index, "tool": name, "arguments": arguments,
                         "status": "refused", "http_status": 0, "elapsed_ms": 0,
+                        "ops_requested": n_ops, "ops_charged": 0,
                         "credits": 0.0, "credit_source": "none", "cost_usd": 0.0,
                     })
+                    reason = (
+                        f"not run: requested {n_ops} {label} ops exceeds remaining budget "
+                        f"({remaining} of {limit} left); send at most {remaining} calls or return the final JSON answer now"
+                        if remaining > 0
+                        else f"not run: {label} budget exhausted ({limit} of {limit} used); finish with remaining tools or return the final JSON answer now"
+                    )
                     conversation.append({
                         "type": "function_call_output",
                         "call_id": call_id,
                         "output": json.dumps({
                             "tool": name,
-                            "error": f"not run: {label} budget exhausted ({limit} of {limit} used); finish with remaining tools or return the final JSON answer now",
+                            "error": reason,
+                            "remaining_budget": remaining,
                         }, ensure_ascii=False),
                     })
                     continue
@@ -584,6 +631,7 @@ class FirecrawlMcpScout(Adapter):
                     tool_calls.append({
                         "turn": turn_index, "tool": name, "arguments": arguments,
                         "status": "error", "http_status": mcp_call.http_status, "elapsed_ms": mcp_call.elapsed_ms,
+                        "ops_requested": n_ops, "ops_charged": 0,
                         "credits": 0.0, "credit_source": "error", "cost_usd": 0.0,
                         "error": mcp_call.error,
                     })
@@ -596,7 +644,7 @@ class FirecrawlMcpScout(Adapter):
                     })
                     continue
 
-                used[kind] += 1
+                used[kind] += n_ops
                 credits, credit_source = extract_mcp_credits(
                     mcp_call.text, name, raw=mcp_call.raw, is_free=is_free
                 )
@@ -611,6 +659,7 @@ class FirecrawlMcpScout(Adapter):
                 tool_calls.append({
                     "turn": turn_index, "tool": name, "arguments": arguments,
                     "status": "ok", "http_status": mcp_call.http_status, "elapsed_ms": mcp_call.elapsed_ms,
+                    "ops_requested": n_ops, "ops_charged": n_ops,
                     "credits": credits, "credit_source": credit_source, "cost_usd": call_cost_usd,
                     "response_preview": _bounded_preview(mcp_call.text),
                 })
@@ -632,12 +681,36 @@ class FirecrawlMcpScout(Adapter):
         if parsed_value is None:
             raise ValueError(f"{self.setup} exhausted max_turns ({max_turns}) without a final structured answer")
 
-        total_latency_ms = round((time.perf_counter() - started) * 1000)
+        total_latency_ms = max(0, round((time.perf_counter() - started) * 1000 - (http_client.connect_ms() - connect_before)))
         total_credits = round(credits_reported + credits_imputed, 4)
         firecrawl_cost_usd = round(total_credits * usd_per_credit, 6)
         model_cost_usd = compute_model_cost_usd(model_usage, model)
         cost_complete = (credits_missing_calls == 0) and (model_cost_usd is not None)
         total_cost_usd = round(firecrawl_cost_usd + model_cost_usd, 6) if cost_complete and model_cost_usd is not None else None
+
+        # Surface scout LLM tokens in the repo's standard `raw["extraction"]` structure (matching Nimble/Seltz
+        # search setups) alongside `model_cost_usd` / `total_cost_usd` so board cost tooling sees all LLM spend.
+        extraction_audit = {
+            "model": model,
+            "served_models": sorted(model_usage),
+            "reasoning_effort": reasoning_effort,
+            "response_id": turn_usages[-1]["response_id"] if turn_usages else None,
+            "response_ids": [t["response_id"] for t in turn_usages if t.get("response_id")],
+            "status": turn_usages[-1]["status"] if turn_usages else None,
+            "turns": len(turn_usages),
+            "usage": {
+                "input_tokens": total_input_tokens,
+                "input_tokens_details": {
+                    "cached_tokens": total_cached_tokens,
+                    "cache_write_tokens": total_cache_write_tokens,
+                },
+                "output_tokens": total_output_tokens,
+                "total_tokens": total_input_tokens + total_output_tokens,
+            },
+            "latency_ms": model_latency_ms,
+            "cost_usd": model_cost_usd,
+            "output": parsed_value,
+        }
 
         raw = {
             "model": model,
@@ -659,6 +732,7 @@ class FirecrawlMcpScout(Adapter):
                 "output_tokens": total_output_tokens,
             },
             "turn_usages": turn_usages,
+            "extraction": extraction_audit,
             "tool_calls_used": dict(used),
             "tool_calls": tool_calls,
             "firecrawl_usd_per_credit": usd_per_credit,
