@@ -15,3 +15,28 @@ setups:
       unit: credit
       source: https://www.firecrawl.dev/pricing
       note: Credits per run vary (creditsUsed in each answer; median 38 on the funding benchmark). $0.00083 per credit is the Standard plan, $83 per month for 100,000 credits.
+  firecrawl-mcp:
+    class: main
+    endpoint: POST https://mcp.firecrawl.dev/v2/mcp
+    env:
+    - FIRECRAWL_API_KEY
+    - OPENAI_API_KEY
+    settings:
+      model: gpt-6.1-sol
+      reasoning_effort: medium
+      max_turns: 6
+      max_tool_calls: 6
+      max_fetches: 2
+      max_results: 10
+      max_output_tokens: 8000
+      output_schema: enrichment
+      max_workers: 8
+      tools:
+      - people_company_enrich
+      - firecrawl_search
+      - firecrawl_scrape
+    pricing:
+      usd: 0.00083
+      unit: credit
+      source: https://www.firecrawl.dev/pricing
+      note: Firecrawl Scout + Alexandria over hosted MCP. Exact Firecrawl credits reported per tool call at the Standard annual plan rate ($83/mo for 100,000 credits, $0.00083/credit), plus scout model tokens billed on top at OpenAI list prices ($2/1M input, $0.10/1M cached input, $2.50/1M cache write, $10/1M output for gpt-6.1-sol). Both components and total_cost_usd are recorded in each answer's raw audit.
