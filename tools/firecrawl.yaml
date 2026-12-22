@@ -35,8 +35,6 @@ setups:
       - people_company_enrich
       - firecrawl_search
       - firecrawl_scrape
-      - alexandria_library_search
-      - alexandria_library_read
     pricing:
       usd: 0.00083
       unit: credit

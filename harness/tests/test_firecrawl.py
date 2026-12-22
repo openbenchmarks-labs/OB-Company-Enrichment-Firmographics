@@ -52,9 +52,16 @@ EMPTY_RECORD = {
 
 
 class _FakeMcp:
-    def __init__(self, responses: list[McpCall], *, connect_error: Exception | None = None) -> None:
+    def __init__(
+        self,
+        responses: list[McpCall],
+        *,
+        connect_error: Exception | None = None,
+        tools: tuple[str, ...] = ("people_company_enrich", "firecrawl_search", "firecrawl_scrape"),
+    ) -> None:
         self._responses = list(responses)
         self._connect_error = connect_error
+        self._tools = tools
         self.calls: list[tuple[str, dict]] = []
         self.connected = False
 
@@ -64,13 +71,14 @@ class _FakeMcp:
         self.connected = True
 
     def tool_specs(self, *, allow_fetch: bool = True) -> list[dict]:
-        specs = [
-            {"type": "function", "name": "people_company_enrich", "description": "Enrich company", "parameters": {"type": "object", "properties": {}}, "strict": False},
-            {"type": "function", "name": "firecrawl_search", "description": "Search web", "parameters": {"type": "object", "properties": {}}, "strict": False},
-            {"type": "function", "name": "firecrawl_scrape", "description": "Scrape URL", "parameters": {"type": "object", "properties": {}}, "strict": False},
-            {"type": "function", "name": "alexandria_library_search", "description": "Browse Alexandria", "parameters": {"type": "object", "properties": {}}, "strict": False},
-            {"type": "function", "name": "alexandria_library_read", "description": "Read Alexandria", "parameters": {"type": "object", "properties": {}}, "strict": False},
-        ]
+        all_specs = {
+            "people_company_enrich": {"type": "function", "name": "people_company_enrich", "description": "Enrich company", "parameters": {"type": "object", "properties": {}}, "strict": False},
+            "firecrawl_search": {"type": "function", "name": "firecrawl_search", "description": "Search web", "parameters": {"type": "object", "properties": {}}, "strict": False},
+            "firecrawl_scrape": {"type": "function", "name": "firecrawl_scrape", "description": "Scrape URL", "parameters": {"type": "object", "properties": {}}, "strict": False},
+            "alexandria_library_search": {"type": "function", "name": "alexandria_library_search", "description": "Browse Alexandria", "parameters": {"type": "object", "properties": {}}, "strict": False},
+            "alexandria_library_read": {"type": "function", "name": "alexandria_library_read", "description": "Read Alexandria", "parameters": {"type": "object", "properties": {}}, "strict": False},
+        }
+        specs = [all_specs[name] for name in self._tools]
         return specs if allow_fetch else [s for s in specs if s["name"] != "firecrawl_scrape"]
 
     def system_instructions(self, *, allow_fetch: bool = True) -> str:
@@ -162,8 +170,6 @@ class FirecrawlRegistryContracts(unittest.TestCase):
                 "people_company_enrich",
                 "firecrawl_search",
                 "firecrawl_scrape",
-                "alexandria_library_search",
-                "alexandria_library_read",
             ],
         )
 
@@ -207,14 +213,22 @@ class FirecrawlMcpClientContracts(unittest.TestCase):
         self.assertNotIn("$schema", specs[0]["parameters"])
         self.assertNotIn(tail_marker, specs[0]["description"])
 
-        instructions = mcp.system_instructions(allow_fetch=False)
-        self.assertIn("Base server instructions.", instructions)
-        self.assertIn("people_company_enrich (continued):", instructions)
-        self.assertIn(tail_marker, instructions)
-        self.assertNotIn("SCRAPE_TAIL", instructions)
+        # Default FIRECRAWL_MCP_INSTRUCTIONS="0": omits global server instructions, preserves clipped tool tails!
+        with patch.dict(os.environ, {}, clear=False):
+            os.environ.pop("FIRECRAWL_MCP_INSTRUCTIONS", None)
+            default_instructions = mcp.system_instructions(allow_fetch=False)
+        self.assertNotIn("Base server instructions.", default_instructions)
+        self.assertIn("people_company_enrich (continued):", default_instructions)
+        self.assertIn(tail_marker, default_instructions)
+        self.assertNotIn("SCRAPE_TAIL", default_instructions)
 
-        with patch.dict(os.environ, {"FIRECRAWL_MCP_INSTRUCTIONS": "0"}):
-            self.assertEqual(mcp.system_instructions(allow_fetch=True), "")
+        # Opt-in FIRECRAWL_MCP_INSTRUCTIONS="1": includes global server instructions AND clipped tool tails!
+        with patch.dict(os.environ, {"FIRECRAWL_MCP_INSTRUCTIONS": "1"}):
+            opt_in_instructions = mcp.system_instructions(allow_fetch=False)
+        self.assertIn("Base server instructions.", opt_in_instructions)
+        self.assertIn("people_company_enrich (continued):", opt_in_instructions)
+        self.assertIn(tail_marker, opt_in_instructions)
+        self.assertNotIn("SCRAPE_TAIL", opt_in_instructions)
 
     def test_sse_parsing_handles_unicode_line_separators_and_done_sentinels(self) -> None:
         payload = {"jsonrpc": "2.0", "id": 1, "result": {"content": [{"type": "text", "text": "line1\u2028line2\u2029end"}]}}
@@ -294,18 +308,48 @@ class FirecrawlMcpClientContracts(unittest.TestCase):
 
     def test_missing_auth_gated_tools_on_http_200_maps_to_401(self) -> None:
         init_reply = json.dumps({"jsonrpc": "2.0", "id": 1, "result": {"instructions": ""}})
-        list_reply = json.dumps({"jsonrpc": "2.0", "id": 2, "result": {"tools": [{"name": "firecrawl_search", "description": "Search", "inputSchema": {"type": "object", "properties": {}}}]}})
+        list_reply = json.dumps({
+            "jsonrpc": "2.0",
+            "id": 2,
+            "result": {"tools": [
+                {"name": "firecrawl_search", "description": "Search", "inputSchema": {"type": "object", "properties": {}}},
+                {"name": "firecrawl_scrape", "description": "Scrape", "inputSchema": {"type": "object", "properties": {}}},
+            ]},
+        })
         fake_session = MagicMock()
         fake_session.post.side_effect = [
             _fake_http_response(200, init_reply),
             _fake_http_response(200, ""),
             _fake_http_response(200, list_reply),
         ]
-        mcp = FirecrawlMcp(api_key="fc-bad-key", tools=("firecrawl_search", "alexandria_library_search"))
+        # Lean 3-tool default checks people_company_enrich (without requiring alexandria_*!)
+        mcp = FirecrawlMcp(api_key="fc-bad-key", tools=("people_company_enrich", "firecrawl_search", "firecrawl_scrape"))
         with patch.object(http_client, "session_for", return_value=fake_session):
             with self.assertRaises(McpError) as ctx:
                 mcp.connect()
         self.assertEqual(ctx.exception.http_status, 401)
+
+    def test_lean_3_tool_connect_does_not_require_alexandria_tools(self) -> None:
+        init_reply = json.dumps({"jsonrpc": "2.0", "id": 1, "result": {"instructions": "Server text."}})
+        list_reply = json.dumps({
+            "jsonrpc": "2.0",
+            "id": 2,
+            "result": {"tools": [
+                {"name": "people_company_enrich", "description": "Enrich", "inputSchema": {"type": "object", "properties": {}}},
+                {"name": "firecrawl_search", "description": "Search", "inputSchema": {"type": "object", "properties": {}}},
+                {"name": "firecrawl_scrape", "description": "Scrape", "inputSchema": {"type": "object", "properties": {}}},
+            ]},
+        })
+        fake_session = MagicMock()
+        fake_session.post.side_effect = [
+            _fake_http_response(200, init_reply, {"Mcp-Session-Id": "sess-lean"}),
+            _fake_http_response(200, ""),
+            _fake_http_response(200, list_reply),
+        ]
+        mcp = FirecrawlMcp(api_key="fc-lean-key")
+        with patch.object(http_client, "session_for", return_value=fake_session):
+            mcp.connect()
+        self.assertEqual([s["name"] for s in mcp.tool_specs()], ["people_company_enrich", "firecrawl_search", "firecrawl_scrape"])
 
     def test_from_env_preserves_explicit_empty_tools(self) -> None:
         with patch.dict(os.environ, {"FIRECRAWL_API_KEY": "fc-test"}):
@@ -355,10 +399,15 @@ class CreditAndCostAccountingContracts(unittest.TestCase):
         # Free catalogue tool
         self.assertEqual(extract_mcp_credits("catalogue", "alexandria_library_search", is_free=True), (0.0, "free"))
 
-    def test_model_cost_aligns_gpt_6_3_astra_and_handles_snapshot_suffixes(self) -> None:
+    def test_model_cost_aligns_gpt_6_3_astra_includes_gpt_6_luna_and_handles_snapshots(self) -> None:
         # C3: gpt-6.3-astra matches tools/model-only.yaml ($10/$50)
         self.assertEqual(MODEL_LIST_PRICES["gpt-6.3-astra"][0], 10.0)
         self.assertEqual(MODEL_LIST_PRICES["gpt-6.3-astra"][3], 50.0)
+        # gpt-6-luna: $0.10/1M input, $0.01/1M cached, $0.125/1M write, $0.50/1M output
+        self.assertEqual(MODEL_LIST_PRICES["gpt-6-luna"], (0.10, 0.01, 0.125, 0.50))
+        luna_cost = compute_model_cost_usd({"gpt-6-luna-2026-11-01": (100_000, 40_000, 10_000, 20_000)}, "gpt-6-luna")
+        expected_luna = round((50_000 * 0.10 + 40_000 * 0.01 + 10_000 * 0.125 + 20_000 * 0.50) / 1_000_000, 6)
+        self.assertEqual(luna_cost, expected_luna)
         # gpt-6.1-sol: $2/1M input, $0.10/1M cached, $2.50/1M write, $10/1M output
         cost = compute_model_cost_usd({"gpt-6.1-sol-2026-11-01": (10_000, 4_000, 0, 1_000)}, "gpt-6.1-sol")
         expected = round((6_000 * 2.0 + 4_000 * 0.10 + 1_000 * 10.0) / 1_000_000, 6)
@@ -374,7 +423,6 @@ class FirecrawlMcpScoutLoopContracts(unittest.TestCase):
     def test_end_to_end_scout_loop_answers_prices_surfaces_extraction_and_grades_perfectly(self) -> None:
         adapter = self._adapter()
         mcp = _FakeMcp([
-            McpCall("alexandria_library_search", {"command": "ls /library/companies"}, "companies/README.md", False, 200, 12),
             McpCall("people_company_enrich", {"companies": [{"domain": "linear.app", "name": "Linear"}]}, json.dumps({"companies": [{"domain": "linear.app"}], "credits_used": 3}), False, 200, 45),
             McpCall("firecrawl_search", {"query": "Linear linear.app San Francisco founded", "limit": 10}, json.dumps({"creditsUsed": 2, "data": {"web": [{"url": "https://linear.app"}]}}), False, 200, 30),
             McpCall("firecrawl_scrape", {"url": "https://linear.app/about"}, json.dumps({"metadata": {"creditsUsed": 1}, "markdown": "Founded 2019 in San Francisco"}), False, 200, 25),
@@ -385,8 +433,7 @@ class FirecrawlMcpScoutLoopContracts(unittest.TestCase):
             cached_tokens=0,
             output_tokens=150,
             output=[
-                {"type": "function_call", "call_id": "c1", "name": "alexandria_library_search", "arguments": json.dumps({"command": "ls /library/companies"})},
-                {"type": "function_call", "call_id": "c2", "name": "people_company_enrich", "arguments": json.dumps({"companies": [{"domain": "linear.app", "name": "Linear"}]})},
+                {"type": "function_call", "call_id": "c1", "name": "people_company_enrich", "arguments": json.dumps({"companies": [{"domain": "linear.app", "name": "Linear"}]})},
             ],
         )
         turn2 = _make_turn(
@@ -395,8 +442,8 @@ class FirecrawlMcpScoutLoopContracts(unittest.TestCase):
             cached_tokens=1500,
             output_tokens=120,
             output=[
-                {"type": "function_call", "call_id": "c3", "name": "firecrawl_search", "arguments": json.dumps({"query": "Linear linear.app San Francisco founded"})},
-                {"type": "function_call", "call_id": "c4", "name": "firecrawl_scrape", "arguments": json.dumps({"url": "https://linear.app/about"})},
+                {"type": "function_call", "call_id": "c2", "name": "firecrawl_search", "arguments": json.dumps({"query": "Linear linear.app San Francisco founded"})},
+                {"type": "function_call", "call_id": "c3", "name": "firecrawl_scrape", "arguments": json.dumps({"url": "https://linear.app/about"})},
             ],
         )
         turn3 = _make_turn(
@@ -420,9 +467,13 @@ class FirecrawlMcpScoutLoopContracts(unittest.TestCase):
         self.assertEqual(ans.fields["employee_band"], "51-200")
         self.assertEqual(ans.fields["linkedin_url"], "https://www.linkedin.com/company/linearapp")
 
+        # Lean 3-tool prompt does not mention unused alexandria_library_search
+        sys_prompt = client.requests[0]["input"][0]["content"]
+        self.assertNotIn("alexandria_library_search", sys_prompt)
+
         # Verify default limit=10 was injected on firecrawl_search (C2)
-        self.assertEqual(mcp.calls[2][0], "firecrawl_search")
-        self.assertEqual(mcp.calls[2][1]["limit"], 10)
+        self.assertEqual(mcp.calls[1][0], "firecrawl_search")
+        self.assertEqual(mcp.calls[1][1]["limit"], 10)
 
         # Verify transparent cost breakdown in raw AND standard raw["extraction"] structure (C3)
         self.assertAlmostEqual(ans.raw["firecrawl_credits"], 6.0)
@@ -433,7 +484,7 @@ class FirecrawlMcpScoutLoopContracts(unittest.TestCase):
         self.assertIsNotNone(ans.raw["model_cost_usd"])
         self.assertAlmostEqual(ans.raw["total_cost_usd"], round(ans.raw["firecrawl_cost_usd"] + ans.raw["model_cost_usd"], 6))
         self.assertTrue(ans.raw["cost_complete"])
-        self.assertEqual(ans.raw["tool_calls_used"], {"paid": 2, "fetch": 1, "free": 1})
+        self.assertEqual(ans.raw["tool_calls_used"], {"paid": 2, "fetch": 1, "free": 0})
 
         ext = ans.raw["extraction"]
         self.assertEqual(ext["model"], "gpt-6.1-sol")
@@ -490,12 +541,16 @@ class FirecrawlMcpScoutLoopContracts(unittest.TestCase):
         self.assertEqual(ans.raw["tool_calls"][0]["http_status"], 429)
 
     def test_alexandria_library_read_multi_call_budget_and_search_limit_clamping(self) -> None:
-        # C2: len(calls) charged against max_tool_calls; refuse cleanly when n_ops > remaining; clamp search limit <= 10
-        adapter = self._adapter(max_turns=3, max_tool_calls=4, max_results=10)
-        mcp = _FakeMcp([
-            McpCall("alexandria_library_read", {}, json.dumps({"data": {"alexandria": [{"creditsUsed": 1}, {"creditsUsed": 1}, {"creditsUsed": 1}]}}), False, 200, 30),
-            McpCall("firecrawl_search", {}, json.dumps({"creditsUsed": 2, "data": {"web": []}}), False, 200, 20),
-        ])
+        # C2: len(calls) charged against max_tool_calls when Alexandria tools are enabled; clamp search limit <= 10
+        five_tools = ("people_company_enrich", "firecrawl_search", "firecrawl_scrape", "alexandria_library_search", "alexandria_library_read")
+        adapter = self._adapter(max_turns=3, max_tool_calls=4, max_results=10, tools=list(five_tools))
+        mcp = _FakeMcp(
+            [
+                McpCall("alexandria_library_read", {}, json.dumps({"data": {"alexandria": [{"creditsUsed": 1}, {"creditsUsed": 1}, {"creditsUsed": 1}]}}), False, 200, 30),
+                McpCall("firecrawl_search", {}, json.dumps({"creditsUsed": 2, "data": {"web": []}}), False, 200, 20),
+            ],
+            tools=five_tools,
+        )
         turn1 = _make_turn(output=[
             # 3 calls -> fits within budget of 4 (remaining becomes 1)
             {"type": "function_call", "call_id": "c1", "name": "alexandria_library_read", "arguments": json.dumps({"calls": [{"p": 1}, {"p": 2}, {"p": 3}]})},

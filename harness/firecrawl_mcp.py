@@ -28,8 +28,6 @@ DEFAULT_TOOLS = (
     "people_company_enrich",
     "firecrawl_search",
     "firecrawl_scrape",
-    "alexandria_library_search",
-    "alexandria_library_read",
 )
 # Catalogue browsing returns provider contracts, not billed data, so it does not consume the paid call budget.
 FREE_TOOLS = ("alexandria_library_search",)
@@ -313,12 +311,12 @@ class FirecrawlMcp:
         return out
 
     def system_instructions(self, *, allow_fetch: bool = True) -> str:
-        """The server's instructions for the model, plus any server tool-description text clipped by OpenAI's
-        1,024-char tool-description cap. FIRECRAWL_MCP_INSTRUCTIONS=0 leaves them out (ablation knob)."""
+        """Any server tool-description text clipped by OpenAI's 1,024-char tool-description cap, plus the server's
+        global `initialize` instructions when `FIRECRAWL_MCP_INSTRUCTIONS=1` (off by default to avoid nudging the
+        lean 3-tool firmographics setup toward unused catalogue tools)."""
         self.connect()
-        if os.environ.get("FIRECRAWL_MCP_INSTRUCTIONS") == "0":
-            return ""
-        parts = [self.instructions] if self.instructions else []
+        include_server_instructions = os.environ.get("FIRECRAWL_MCP_INSTRUCTIONS", "0") == "1"
+        parts = [self.instructions] if (include_server_instructions and self.instructions) else []
         overflow: list[str] = []
         for spec in self._specs:
             if spec["name"] in FETCH_TOOLS and not allow_fetch:

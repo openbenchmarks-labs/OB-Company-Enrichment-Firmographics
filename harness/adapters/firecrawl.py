@@ -9,9 +9,9 @@
 2. Firecrawl MCP — Scout + Alexandria (setup `firecrawl-mcp`):
    A thin, open multi-turn scout loop over Firecrawl's hosted MCP server (`POST https://mcp.firecrawl.dev/v2/mcp`),
    exposing Firecrawl's B2B company enrichment waterfall (`people_company_enrich`), web search (`firecrawl_search`),
-   page scrape (`firecrawl_scrape`), and the Alexandria data library (`alexandria_library_search` /
-   `alexandria_library_read`). Uses the exact same shared research instruction and strict `OUTPUT_SCHEMA` with no
-   hidden extraction pass. Bills exact Firecrawl credits reported per MCP call at the Standard annual rate
+   and page scrape (`firecrawl_scrape`) by default (additional Alexandria library tools remain configurable via
+   `tools` in `tools/firecrawl.yaml`). Uses the exact same shared research instruction and strict `OUTPUT_SCHEMA`
+   with no hidden extraction pass. Bills exact Firecrawl credits reported per MCP call at the Standard annual rate
    ($0.00083/credit) plus transparent scout model token cost in the raw audit.
 """
 from __future__ import annotations
@@ -77,6 +77,7 @@ _MCP_FALLBACK_CREDITS: dict[str, float] = {
 # Aligned with `tools/model-only.yaml` (`gpt-6.3-astra`: $10/$50) and OB-Company-Search-Multi-Turn (`gpt-6.1-sol`: $2/$10).
 MODEL_LIST_PRICES: dict[str, tuple[float, float, float, float]] = {
     "gpt-6.1-sol": (2.0, 0.10, 2.50, 10.0),
+    "gpt-6-luna": (0.10, 0.01, 0.125, 0.50),
     "gpt-6.3-astra": (10.0, 0.50, 12.50, 50.0),
     "gpt-5.6-sol": (5.0, 0.50, 6.25, 30.0),
 }
@@ -85,12 +86,11 @@ MCP_SCOUT_SYSTEM_PROMPT = """You are a company-enrichment research scout. Your g
 
 Tools & budgets:
 - Configured tools: {tool_list}.
-- Budgets: up to {max_tool_calls} paid data calls ({paid_list}), up to {max_fetches} page scrapes ({fetch_list}), up to {max_tool_calls} free catalogue lookups ({free_list}), across at most {max_turns} turns.
-- Free catalogue lookups (`alexandria_library_search`) do not consume the paid data-call budget and may run in the same turn alongside paid calls.
+- Budgets: {budget_summary}, across at most {max_turns} turns.{free_note}
 
 Research strategy:
 - When `people_company_enrich` is available, call it first with the company domain and name to get structured firmographics quickly.
-- Use `firecrawl_search`, `firecrawl_scrape`, or Alexandria providers (`alexandria_library_search` / `alexandria_library_read`) to fill any missing fields or verify headquarters, founding year, industry, LinkedIn page, and headcount band.
+- Use {verify_tools} to fill any missing fields or verify headquarters, founding year, industry, LinkedIn page, and headcount band.
 - If the company's own website states headquarters or founding year differently from a third-party directory, prefer the company's own website.
 - Never substitute a parent company, subsidiary, similarly named company, or brand owner unless the supplied domain itself identifies that entity.
 - Stop calling tools and return the final strict JSON object as soon as the five firmographic fields are well-supported."""
@@ -481,16 +481,31 @@ class FirecrawlMcpScout(Adapter):
 
         conversation: list[dict[str, Any]] = []
         if tool_specs:
+            budget_parts = [f"up to {max_tool_calls} paid data calls ({', '.join(paid_names) or 'none'})"]
+            if fetch_names:
+                budget_parts.append(f"up to {max_fetches} page scrapes ({', '.join(fetch_names)})")
+            if free_names:
+                budget_parts.append(f"up to {max_tool_calls} free catalogue lookups ({', '.join(free_names)})")
+            free_note = (
+                f"\n- Free catalogue lookups ({', '.join(f'`{n}`' for n in free_names)}) do not consume "
+                "the paid data-call budget and may run in the same turn alongside paid calls."
+                if free_names
+                else ""
+            )
+            verify_candidates = [n for n in active_names if n != "people_company_enrich"]
+            verify_tools = (
+                ", ".join(f"`{n}`" for n in verify_candidates)
+                if verify_candidates
+                else "the available tools"
+            )
             conversation.append({
                 "role": "system",
                 "content": MCP_SCOUT_SYSTEM_PROMPT.format(
                     tool_list=", ".join(active_names),
-                    max_tool_calls=max_tool_calls,
-                    max_fetches=max_fetches,
+                    budget_summary=", ".join(budget_parts),
                     max_turns=max_turns,
-                    paid_list=", ".join(paid_names) or "none",
-                    fetch_list=", ".join(fetch_names) or "none",
-                    free_list=", ".join(free_names) or "none",
+                    free_note=free_note,
+                    verify_tools=verify_tools,
                 ),
             })
             if mcp_instructions:
@@ -663,11 +678,12 @@ class FirecrawlMcpScout(Adapter):
                     "credits": credits, "credit_source": credit_source, "cost_usd": call_cost_usd,
                     "response_preview": _bounded_preview(mcp_call.text),
                 })
-                budget_note = (
-                    f"{used['paid']}/{max_tool_calls} paid data calls, "
-                    f"{used['fetch']}/{max_fetches} scrapes, "
-                    f"{used['free']}/{max_tool_calls} free catalogue lookups used"
-                )
+                budget_bits = [f"{used['paid']}/{max_tool_calls} paid data calls"]
+                if fetch_names:
+                    budget_bits.append(f"{used['fetch']}/{max_fetches} scrapes")
+                if free_names:
+                    budget_bits.append(f"{used['free']}/{max_tool_calls} free catalogue lookups")
+                budget_note = ", ".join(budget_bits) + " used"
                 conversation.append({
                     "type": "function_call_output",
                     "call_id": call_id,
