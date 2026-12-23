@@ -14,4 +14,4 @@ setups:
       usd: 0.0196
       unit: credit
       source: https://www.apollo.io/pricing?solution=enrichment
-      note: 'A usage proxy, modeled from the Basic plan: $49 per seat per month billed annually, 30,000 annual credits.'
+      note: "Apollo's responses don't report the credits charged, so each matched company counts as one credit. The price per credit is the Basic plan: $49 per seat per month billed annually, 30,000 annual credits."
