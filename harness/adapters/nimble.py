@@ -5,8 +5,8 @@ own company record (`results[].entities`, type company). When one names the inpu
 as Nimble gives them, with two corrections by our extraction model: an HQ or founding year stated by results from the
 company's own website replaces the entity's (the company's own website wins), and a scored field still empty is read
 from all the results. When no entity names the website, an OpenAI model reads only the returned titles and snippets
-into the shared schema. The agent setup (nimble-agents-medium) starts one Nimble agent
-run per company at the setup's `effort` and polls it until it finishes.
+into the shared schema. The agent setups (nimble-agents-low, nimble-agents-medium) start one Nimble agent
+run per company at the setup's `effort` and poll it until it finishes.
 """
 from __future__ import annotations
 
