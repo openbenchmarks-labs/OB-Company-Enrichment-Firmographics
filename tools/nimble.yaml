@@ -15,6 +15,18 @@ setups:
       usd: 0.1
       unit: agent run
       source: https://docs.nimbleway.com/nimble-sdk/web-search-agents/efforts
+  nimble-agents-low:
+    class: main
+    endpoint: POST https://sdk.nimbleway.com/v2/agents/runs
+    settings:
+      use_case: enrichment
+      effort: low
+      output_schema: enrichment
+      max_workers: 20
+    pricing:
+      usd: 0.025
+      unit: agent run
+      source: https://docs.nimbleway.com/nimble-sdk/web-search-agents/efforts
   nimble-lite:
     class: main
     endpoint: POST https://sdk.nimbleway.com/v2/search
