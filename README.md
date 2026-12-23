@@ -23,7 +23,7 @@ Every tool receives the same company domains and is evaluated on five structured
 13 setups from 10 providers, configured in [`tools/`](tools/README.md):
 
 - Data APIs: `apollo`, `company-enrich`, `people-data-labs`, `predictleads-enrichment`, `zoominfo`
-- Research APIs and agents: `exa-research-v2`, `firecrawl-agent`, `nimble-agents-medium`, `parallel-task`, `parallel-task-pro`
+- Research APIs and agents: `exa-research-v2`, `firecrawl-agent`, `nimble-agents-low`, `parallel-task`, `parallel-task-pro`
 - Search APIs, read into the five fields by an LLM extractor (`gpt-5.6-terra`, medium effort): `nimble-standard`, `seltz-search-companies`, `seltz-search-web`
 
 Baseline, not ranked: `model-only-gpt-6.3-astra`, GPT-6.3 Astra with no search tools, given the same instruction and answer schema as the research setups.
