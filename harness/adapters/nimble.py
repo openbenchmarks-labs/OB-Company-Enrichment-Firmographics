@@ -2,6 +2,8 @@
 
 Search setups (nimble-lite, nimble-standard) run one Nimble search. Its results can carry company entities, Nimble's
 own company record (`results[].entities`, type company). When one names the input's website, its fields are the answer
+(an entity with no website of its own belongs to the website its result's "Homepage" line, else its result URL,
+names; fields the entity leaves out are read from that result's "- Key: value" company detail lines)
 as Nimble gives them, with two corrections by our extraction model: an HQ or founding year stated by results from the
 company's own website replaces the entity's (the company's own website wins), and a scored field still empty is read
 from all the results. When no entity names the website, an OpenAI model reads only the returned titles and snippets
@@ -11,6 +13,7 @@ run per company at the setup's `effort` and poll it until it finishes.
 from __future__ import annotations
 
 import random
+import re
 import threading
 import time
 from email.utils import parsedate_to_datetime
@@ -63,22 +66,59 @@ def search_hits(payload: Any, max_results: int) -> list[dict[str, str]]:
     return hits
 
 
+DETAIL_LINE = re.compile(r"^- ([A-Za-z][A-Za-z ]*):[ \t]*(.+?)[ \t]*$", re.M)
+
+
+def company_details(content: Any) -> dict[str, str]:
+    """The top-level "- Key: value" lines of a result's content (Nimble's "Company Details" and "Workforce" sections),
+    keys lower-cased, first occurrence kept."""
+    details: dict[str, str] = {}
+    for key, value in DETAIL_LINE.findall(content if isinstance(content, str) else ""):
+        details.setdefault(key.strip().casefold(), value)
+    return details
+
+
 def entity_for(payload: Any, company: Company) -> dict[str, Any] | None:
     """The company entity among the results whose website is the input's domain: the one named like the input company
-    first, then Nimble's order."""
+    first, then Nimble's order. An entity without a domain or website field takes its result's Homepage line, else
+    its result's URL."""
     domain = normalize_domain(company.domain)
     matches = []
     rows = payload.get("results") if isinstance(payload, dict) else None
     for row in rows if isinstance(rows, list) else []:
-        for entity in (row.get("entities") if isinstance(row, dict) else None) or []:
-            if (isinstance(entity, dict) and entity.get("type") == "company" and domain
-                    and normalize_domain(entity.get("domain") or entity.get("website")) == domain):
-                matches.append((len(matches), row.get("url"), entity))
+        if not isinstance(row, dict):
+            continue
+        details = company_details(row.get("content"))
+        for entity in row.get("entities") or []:
+            if not (isinstance(entity, dict) and entity.get("type") == "company" and domain):
+                continue
+            site = entity.get("domain") or entity.get("website") or details.get("homepage") or row.get("url")
+            if normalize_domain(site) == domain:
+                matches.append((len(matches), row.get("url"), entity, details))
     if not matches:
         return None
     name = (company.name or "").strip().casefold()
-    _, url, entity = min(matches, key=lambda m: (str(m[2].get("name") or "").strip().casefold() != name, m[0]))
-    return {"url": url, "entity": entity}
+    _, url, entity, details = min(matches, key=lambda m: (str(m[2].get("name") or "").strip().casefold() != name, m[0]))
+    return {"url": url, "entity": entity, "details": details}
+
+
+def _size_band(label: str) -> tuple[int | None, int | None]:
+    """"11-50 employees" -> (11, 50); "10,001+ employees" -> (10001, None); "Myself Only" -> (0, 1)."""
+    text = label.replace(",", "").strip().casefold()
+    if text.startswith("myself only"):
+        return 0, 1
+    if m := re.match(r"(\d+)\s*-\s*(\d+)", text):
+        return int(m.group(1)), int(m.group(2))
+    if m := re.match(r"(\d+)\s*\+", text):
+        return int(m.group(1)), None
+    return None, None
+
+
+def _linkedin(url: Any) -> str | None:
+    if not isinstance(url, str) or "linkedin.com/" not in url:
+        return None
+    url = url.strip()
+    return url if url.startswith("http") else "https://" + url.removeprefix("www.").lstrip("/")
 
 
 def _int(value: Any) -> int | None:
@@ -91,19 +131,24 @@ def _int(value: Any) -> int | None:
 
 def entity_value(found: dict[str, Any]) -> dict[str, Any]:
     """A Nimble company entity in the output schema. LinkedIn's "Myself Only" band is 0-1."""
-    entity = found["entity"]
+    entity, details = found["entity"], found.get("details") or {}
     hq = entity.get("headquarters") if isinstance(entity.get("headquarters"), dict) else {}
     workforce = entity.get("workforce_range") if isinstance(entity.get("workforce_range"), dict) else {}
     low, high = _int(workforce.get("min")), _int(workforce.get("max"))
     if str(workforce.get("label") or "").strip().casefold() == "myself only":
         low, high = 0, 1
-    industry = entity.get("industry") or None
+    if low is None and high is None and details.get("company size"):
+        low, high = _size_band(details["company size"])
+    if low is None and high is None and _int(entity.get("workforce_total")) is not None:
+        low = high = _int(entity.get("workforce_total"))
+    industry = entity.get("industry") or details.get("industry") or None
     value = {key: None for key in OUTPUT_SCHEMA["properties"]}
     value.update({
-        "legal_name": entity.get("name") or None, "primary_domain": normalize_domain(entity.get("domain") or entity.get("website")),
+        "legal_name": entity.get("name") or None,
+        "primary_domain": normalize_domain(entity.get("domain") or entity.get("website") or details.get("homepage")),
         "hq_country": hq.get("country") or None, "hq_city": hq.get("city") or None,
-        "founded_year": _int(entity.get("founded_year")) or None, "industry": industry, "industries": [industry] if industry else [],
-        "linkedin_url": entity.get("linkedin_url") or None, "headcount_min": low, "headcount_max": high,
+        "founded_year": _int(entity.get("founded_year")) or _int(details.get("founded year")) or None, "industry": industry, "industries": [industry] if industry else [],
+        "linkedin_url": entity.get("linkedin_url") or _linkedin(details.get("linkedin")), "headcount_min": low, "headcount_max": high,
         "sources": [url for url in [found.get("url")] if isinstance(url, str) and url],
     })
     return value
