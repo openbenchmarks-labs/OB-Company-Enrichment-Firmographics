@@ -1,0 +1,15 @@
+tool: datalegion
+name: Data Legion
+env:
+- DATALEGION_API_KEY
+setups:
+  datalegion:
+    class: main
+    endpoint: POST https://api.datalegion.ai/company/enrich
+    settings:
+      body:
+        domain: <domain>
+    pricing:
+      usd: 0.01
+      unit: successful match
+      source: https://www.datalegion.ai/pricing
