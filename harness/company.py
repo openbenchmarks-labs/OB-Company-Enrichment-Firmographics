@@ -43,14 +43,15 @@ def normalize_domain(value: Any) -> str | None:
 
 
 def normalize_linkedin(value: Any) -> str | None:
+    """The canonical LinkedIn URL for a LinkedIn host, or the input URL unchanged for any other host."""
     if not value:
         return None
     raw = str(value).strip()
     if "://" not in raw:
         raw = "https://" + raw.lstrip("/")
     parsed = urlparse(raw)
-    host = (parsed.hostname or "").lower()
-    if "linkedin.com" not in host:
+    host = (parsed.hostname or "").lower().rstrip(".")
+    if host != "linkedin.com" and not host.endswith(".linkedin.com"):
         return raw.rstrip("/")
     path = re.sub(r"/+", "/", parsed.path).rstrip("/").lower()
     return f"https://www.linkedin.com{path}" if path else None
