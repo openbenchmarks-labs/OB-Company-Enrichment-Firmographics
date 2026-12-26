@@ -86,6 +86,10 @@ class CompanyRecord:
         # LinkedIn's smallest band is "0-1"; a 0 with no upper bound says nothing.
         if self.headcount_min is not None and (self.headcount_min < 0 or (self.headcount_min == 0 and self.headcount_max is None)):
             self.headcount_min = None
+        # A lower bound above its upper bound is not a range.
+        if (self.headcount_min is not None and self.headcount_max is not None
+                and self.headcount_min > self.headcount_max):
+            self.headcount_min = self.headcount_max = None
         self.industries = _unique([str(v).strip() for v in [self.industry, *self.industries] if v and str(v).strip()])
         if not self.industry and self.industries:
             self.industry = self.industries[0]
@@ -112,9 +116,12 @@ class CompanyRecord:
 
 
 def employee_band(minimum: int | None, maximum: int | None) -> str | None:
-    """"51-200" for a range, "10001+" when only the lower bound is known, None without a lower bound."""
+    """"51-200" for a range, "10001+" when only the lower bound is known, None without a lower bound or for an
+    inverted range."""
     if minimum is None:
         return None
     if maximum is None:
         return f"{minimum}+"
+    if minimum > maximum:
+        return None
     return f"{minimum}-{maximum}"
