@@ -167,7 +167,7 @@ def request(
     timeout: float = 60,
     attempts: int = 3,
 ) -> Response:
-    """Send one request. Retries connection errors, 429 and 5xx with backoff, and honours Retry-After."""
+    """Send one request. Retries connection errors, 429 and GET 5xx with backoff, and honours Retry-After."""
     session = session_for(url)
     for attempt in range(1, attempts + 1):
         connect_before = connect_ms()
@@ -184,13 +184,16 @@ def request(
             time.sleep(2 ** attempt)
             continue
         latency_ms = round((time.perf_counter() - started) * 1000 - (connect_ms() - connect_before))
-        if response.status_code in RETRY_STATUSES:  # a retried failure; a 404 or a long poll's 408 is an answer
+        if response.status_code in RETRY_STATUSES:  # a 404 or a long poll's 408 is an answer
             record_try(attempt, latency_ms, f"HTTP {response.status_code}")
+        # A 5xx reply can arrive after the vendor accepted a POST and billed it, so only a GET is retried after one.
+        # A 429 is a refusal before any work, so every method retries it.
+        retryable = response.status_code == 429 or (response.status_code in RETRY_STATUSES and method == "GET")
         try:
             body: Any = response.json()
         except ValueError:
             body = {"non_json_body": response.text[:2000]}
-        if response.status_code in RETRY_STATUSES and attempt < attempts:
+        if retryable and attempt < attempts:
             time.sleep(_retry_after(response) or 2 ** attempt)
             continue
         kept = {k.lower(): v for k, v in response.headers.items()
