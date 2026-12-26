@@ -24,6 +24,11 @@ def failure_class(error: Exception) -> str:
     for any other, including a reply the vendor's product could not make readable (adapters raise ValueError)."""
     if isinstance(error, HTTPError):
         return "ours" if error.status in OUR_ACCOUNT else "vendor"
+    status = getattr(error, "status_code", None)
+    if status is None:
+        status = getattr(getattr(error, "response", None), "status_code", None)
+    if status in OUR_ACCOUNT:
+        return "ours"
     ours = our_dns(error) or isinstance(error, (OurFailure, KeyError, TypeError, AttributeError, IndexError))
     return "ours" if ours else "vendor"
 
