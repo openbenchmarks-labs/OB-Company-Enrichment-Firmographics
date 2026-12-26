@@ -125,17 +125,21 @@ def parse_exa_v2_response(body: dict[str, Any], *, input_domain: str) -> dict[st
     """Exa's structured answer, with empty fields filled from the company entity Exa itself retrieved.
 
     Exa can cite a scalar field while leaving it null in `output.content`. This only fills a null from Exa's own
-    search results; it never uses a second model or reference data.
+    entity for the company's website; it never uses a second model or reference data.
     """
     value = parse_exa_response(body)
     results = [row for row in body.get("results", []) if isinstance(row, dict)]
-    entities = [
-        entity for row in results for entity in row.get("entities", []) or []
+    target = normalize_domain(input_domain) or input_domain.lower().removeprefix("www.")
+    target_rows = [
+        row for row in results
+        if isinstance(row.get("url"), str) and normalize_domain(row["url"]) == target
+    ]
+    target_entities = [
+        entity for row in target_rows for entity in row.get("entities", []) or []
         if isinstance(entity, dict) and entity.get("type") == "company"
     ]
-    properties = next((e.get("properties") for e in entities if isinstance(e.get("properties"), dict)), {})
-    if not isinstance(properties, dict):
-        properties = {}
+    properties = next((entity.get("properties") for entity in target_entities
+                       if isinstance(entity.get("properties"), dict)), {})
 
     def set_if_missing(field: str, candidate: Any) -> None:
         if value.get(field) in (None, "", []) and candidate not in (None, "", []):
@@ -153,25 +157,17 @@ def parse_exa_v2_response(body: dict[str, Any], *, input_domain: str) -> dict[st
             and value.get("headcount_min") is None and value.get("headcount_max") is None):
         value["headcount_min"] = value["headcount_max"] = workforce["total"]
 
-    target = input_domain.lower().removeprefix("www.")
+    if target_rows:
+        set_if_missing("primary_domain", target)
     # Only a LinkedIn result tied to the entity Exa retrieved from the company's own website counts. Search results
     # often include other companies' LinkedIn pages.
-    target_entity_ids = {
-        entity.get("id")
-        for row in results
-        if isinstance(row.get("url"), str)
-        and (urlparse(row["url"]).hostname or "").lower().removeprefix("www.") == target
-        for entity in row.get("entities", []) or []
-        if isinstance(entity, dict) and entity.get("type") == "company" and entity.get("id")
-    }
+    target_entity_ids = {entity.get("id") for entity in target_entities if entity.get("id")}
     for row in results:
         url = row.get("url")
         if not isinstance(url, str):
             continue
         parsed = urlparse(url)
         hostname = (parsed.hostname or "").lower().removeprefix("www.")
-        if hostname == target:
-            set_if_missing("primary_domain", target)
         linked_entity_ids = {
             e.get("id") for e in row.get("entities", []) or [] if isinstance(e, dict) and e.get("id")
         }
